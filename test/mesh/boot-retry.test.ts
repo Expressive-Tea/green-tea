@@ -55,7 +55,10 @@ const freePort = async (): Promise<number> =>
 
 const collect = () => {
   const lines: string[] = [];
-  return { lines, logger: { debug() {}, info() {}, warn: (m: string) => lines.push(m), error: (m: string) => lines.push(m) } };
+  return {
+    lines,
+    logger: { debug() {}, info() {}, warn: (m: string) => lines.push(m), error: (m: string) => lines.push(m) },
+  };
 };
 
 describe('mesh boot retry', () => {
@@ -91,7 +94,7 @@ describe('mesh boot retry', () => {
     }
   }, 15_000);
 
-  it('still fails the boot once the budget is spent — a needed provider is not optional', async () => {
+  it('serves a needed token degraded once the budget is spent, instead of failing the boot (#96)', async () => {
     const { lines, logger } = collect();
     const teacup = createApp({
       modules: [TeacupModule],
@@ -105,38 +108,47 @@ describe('mesh boot retry', () => {
     });
 
     try {
-      // exhausting the budget is no longer fatal by itself (that's the point of this change) —
-      // the boot still fails here because `who` needs 'auth' and nothing local provides it. The
-      // exact message, not a bare /mesh/ match (which would also match this message's own
-      // "(local or connected mesh)" wording for an unrelated reason).
-      await expect(teacup.fetch(new Request('http://x/api/local/who'))).rejects.toThrow(
-        /needs 'auth' but nothing \(local or connected mesh\) provides it[\s\S]*did not connect/i,
-      );
+      const res = await teacup.fetch(new Request('http://x/api/local/who'));
+      expect(res.status).toBe(503);
+      expect(res.headers.get('retry-after')).toBe('1');
       expect(lines.some((l) => l.includes('starting without it'))).toBe(true);
+      const warn = lines.find((l) => l.includes('serving it degraded'));
+      expect(warn).toContain("'auth'");
+      expect(warn).toContain('ws://127.0.0.1:1/__mesh__/control');
     } finally {
       await teacup.close();
     }
   }, 15_000);
 
-  it('names the absent teapot when a route handler needs its token directly', async () => {
-    // `who` needs 'auth' via `@needs`, not through a `@Step` — this goes through
-    // `assertNeedsSatisfiable`, a different check than `topoSort`'s, and must carry the same note.
+  it('still fails the boot on an unknown token when every teapot connected — typos stay boot errors', async () => {
+    @Route('/typo')
+    class TypoCtl {
+      @Get('/')
+      who(@needs('auht') auth: any) {
+        return { auth };
+      }
+    }
+    @Module({ mountpoint: '/api', controllers: [TypoCtl] })
+    class TypoModule {}
+
+    const teapot = createApp({ modules: [TeapotModule], experimental: true, mesh: { secret: 'good' } });
+    const server = await teapot.listen(0);
+    const port = (server.address() as { port: number }).port;
     const teacup = createApp({
-      modules: [TeacupModule],
+      modules: [TypoModule],
       experimental: true,
-      mesh: {
-        teapots: [{ url: 'ws://127.0.0.1:9/x', secret: 's' }],
-        secret: 's',
-        bootTimeoutMs: 300,
-      },
+      logger: collect().logger,
+      mesh: { teapots: [{ url: `ws://127.0.0.1:${port}/__mesh__/control`, secret: 'good' }] },
     });
 
     try {
       await expect(teacup.ready()).rejects.toThrow(
-        /needs 'auth' but nothing \(local or connected mesh\) provides it[\s\S]*did not connect.*127\.0\.0\.1:9/i,
+        /needs 'auht' but nothing \(local or mesh\) provides it — did you mean 'auth'/,
       );
     } finally {
       await teacup.close();
+      await teapot.close();
+      server.close();
     }
   }, 15_000);
 
@@ -226,10 +238,21 @@ describe('mesh boot retry', () => {
     }
   }, 15_000);
 
-  it('still fails the boot when a local step needs a token the absent teapot owned', async () => {
+  it('boots when a local step needs a token the absent teapot owned, and that step answers 503', async () => {
+    @Route('/profile')
+    class ProfileCtl {
+      @Get('/')
+      get(@needs('profile') profile: any) {
+        return { profile };
+      }
+    }
+    @Module({ mountpoint: '/api', steps: [NeedsAuth], controllers: [ProfileCtl] })
+    class ProfileModule {}
+
     const teacup = createApp({
-      modules: [NeedsAuthModule], // a step with needs: ['auth']
+      modules: [ProfileModule], // a step with needs: ['auth'], and a route needing that step
       experimental: true,
+      logger: collect().logger,
       mesh: {
         teapots: [{ url: 'ws://127.0.0.1:9/x', secret: 's' }],
         secret: 's',
@@ -238,7 +261,8 @@ describe('mesh boot retry', () => {
     });
 
     try {
-      await expect(teacup.ready()).rejects.toThrow(/missing dependency: auth[\s\S]*did not connect/i);
+      await expect(teacup.ready()).resolves.toBeUndefined();
+      expect((await teacup.fetch(new Request('http://x/api/profile'))).status).toBe(503);
     } finally {
       await teacup.close();
     }
@@ -302,10 +326,108 @@ describe('mesh boot retry', () => {
     });
 
     try {
-      await expect(teacup.fetch(new Request('http://x/api/local/who'))).rejects.toThrow(
-        /needs 'auth' but nothing \(local or connected mesh\) provides it[\s\S]*did not connect/i,
-      );
+      expect((await teacup.fetch(new Request('http://x/api/local/who'))).status).toBe(503);
       expect(lines.filter((l) => l.includes('of boot budget left'))).toEqual([]);
+    } finally {
+      await teacup.close();
+    }
+  }, 15_000);
+
+  it('a degraded token serves again once its teapot connects late (#96)', async () => {
+    const port = await freePort();
+    const { logger } = collect();
+    const events: string[] = [];
+    const teacup = createApp({
+      modules: [TeacupModule],
+      experimental: true,
+      logger,
+      mesh: {
+        teapots: [{ url: `ws://127.0.0.1:${port}/__mesh__/control`, secret: 'good' }],
+        timeoutMs: 500,
+        bootTimeoutMs: 0,
+        reconnect: { initialDelayMs: 20, maxDelayMs: 60 },
+      },
+    });
+    teacup.bus.on('mesh:degraded', (e) => events.push(`degraded ${e.name}`));
+    teacup.bus.on('mesh:restored', (e) => events.push(`restored ${e.name}`));
+
+    const teapot = createApp({ modules: [TeapotModule], experimental: true, mesh: { secret: 'good' } });
+    let server: Awaited<ReturnType<typeof teapot.listen>> | undefined;
+
+    try {
+      expect((await teacup.fetch(new Request('http://x/api/local/who'))).status).toBe(503);
+      server = await teapot.listen(port);
+      await new Promise((r) => setTimeout(r, 400));
+
+      const res = await teacup.fetch(new Request('http://x/api/local/who'));
+      expect(res.status).toBe(200);
+      expect(((await res.json()) as { auth: unknown }).auth).toEqual({ ok: true });
+      expect(events).toEqual(['degraded auth', 'restored auth']);
+    } finally {
+      await teacup.close();
+      await teapot.close();
+      server?.close();
+    }
+  }, 15_000);
+
+  it('says once, as an error, when every late teapot connected and none exports a degraded token', async () => {
+    const port = await freePort();
+    const { lines, logger } = collect();
+    @Route('/typo')
+    class TypoCtl {
+      @Get('/')
+      who(@needs('auht') auth: any) {
+        return { auth };
+      }
+    }
+    @Module({ mountpoint: '/api', controllers: [TypoCtl] })
+    class TypoModule {}
+
+    const teacup = createApp({
+      modules: [TypoModule],
+      experimental: true,
+      logger,
+      mesh: {
+        teapots: [{ url: `ws://127.0.0.1:${port}/__mesh__/control`, secret: 'good' }],
+        timeoutMs: 500,
+        bootTimeoutMs: 0,
+        reconnect: { initialDelayMs: 20, maxDelayMs: 60 },
+      },
+    });
+
+    const teapot = createApp({ modules: [TeapotModule], experimental: true, mesh: { secret: 'good' } });
+    let server: Awaited<ReturnType<typeof teapot.listen>> | undefined;
+
+    try {
+      await teacup.ready();
+      server = await teapot.listen(port);
+      await new Promise((r) => setTimeout(r, 400));
+
+      expect((await teacup.fetch(new Request('http://x/api/typo'))).status).toBe(503);
+      expect(lines.filter((l) => l.includes("none exports 'auht'"))).toHaveLength(1);
+    } finally {
+      await teacup.close();
+      await teapot.close();
+      server?.close();
+    }
+  }, 15_000);
+
+  it('sends no retry-after for a degraded token when nothing will ever retry (reconnect: false)', async () => {
+    const teacup = createApp({
+      modules: [TeacupModule],
+      experimental: true,
+      logger: collect().logger,
+      mesh: {
+        teapots: [{ url: 'ws://127.0.0.1:1/__mesh__/control', secret: 'good' }],
+        bootTimeoutMs: 0,
+        reconnect: false,
+      },
+    });
+
+    try {
+      const res = await teacup.fetch(new Request('http://x/api/local/who'));
+      expect(res.status).toBe(503);
+      expect(res.headers.get('retry-after')).toBeNull();
     } finally {
       await teacup.close();
     }

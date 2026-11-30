@@ -58,6 +58,7 @@ import {
   type SecurityOptions,
   type CorsOptions,
 } from '../security';
+import { HttpError } from '../signals';
 import { buildRemote, type RemoteRoute as TeacupRemoteRoute } from '../mesh/teacup';
 import {
   buildManifest,
@@ -1002,6 +1003,9 @@ function provideBuiltins(registry: Registry, logger: Logger, bus: Bus): void {
 // Cost is linear so it isn't a perf problem — it's a design one. Generous on purpose.
 const DEEP_GRAPH_WARN = 20;
 
+/** Tokens every request seeds; a need on one is never missing. */
+const REQUEST_SEEDS = ['req', 'params', 'query', 'body', 'headers', 'cookies', 'inbound', 'abort'];
+
 /**
  * Topo-sorts the graph, slices each route's provider/step closure into its plan, and validates every need.
  * @returns The app-scope providers and request-scope steps in execution order.
@@ -1060,17 +1064,7 @@ function assertNeedsSatisfiable(
     ...providerNodes.flatMap((node) => node.provides),
     ...stepNodes.flatMap((node) => node.provides),
   ]);
-  const allowed = new Set<string>([
-    ...producedKeys,
-    'req',
-    'params',
-    'query',
-    'body',
-    'headers',
-    'cookies',
-    'inbound',
-    'abort',
-  ]);
+  const allowed = new Set<string>([...producedKeys, ...REQUEST_SEEDS]);
 
   for (const plan of routePlans) {
     for (const need of plan.needs) {
@@ -1118,11 +1112,9 @@ function assertNeedsSatisfiable(
  * a proxied route — so nothing needed this link resolved by boot, and a teacup that refuses to
  * start takes down the half of itself that never needed the teapot.
  *
- * Returning `undefined` is not the same as degrading it. The caller registers nothing for a link it
- * never got, because a teapot that did not connect sent no manifest and so nobody knows what it
- * would have exported. Its routes 404 like any unregistered path, and a local node that needs one
- * of its tokens still fails the boot in finalize(), named. Serving 503 for those tokens instead
- * needs an `expects` declaration, which is planned and not built.
+ * The caller registers nothing for a link it never got, because a teapot that did not connect sent
+ * no manifest and so nobody knows what it would have exported. Its routes 404 like any unregistered
+ * path; the tokens local nodes need from it are served degraded (see degradeUnproduced, #96).
  */
 async function connectUntilDeadline(
   mesh: MeshConfig,
@@ -1153,16 +1145,15 @@ async function connectUntilDeadline(
 
       // The budget is a grace for a co-deploy, not a requirement. Every export is a lazy step or a
       // proxied route now, so nothing needed this link resolved by boot, and a teacup that refuses
-      // to start takes down the half of itself that never needed the teapot. What starting does NOT
-      // do is degrade the dependency: an absent teapot sent no manifest, so it contributes no nodes
-      // at all — its routes 404 and a local `needs` on its tokens still fails in finalize().
+      // to start takes down the half of itself that never needed the teapot. An absent teapot sent no
+      // manifest, so its routes 404; a local `needs` on its tokens is served degraded (503).
       if (remaining <= 0) {
         logger.warn(
           `mesh: teapot ${url} unreachable after ${attempts} attempt(s) over ${budgetMs}ms ` +
             `(${(error as Error).message}) — starting without it. No manifest was ever exchanged, ` +
             `so none of its steps or routes are in this graph: its routes 404 like any path that ` +
-            `was never registered, and the boot still fails if anything local needs one of its ` +
-            `tokens. This line is what a later 404 on one of its routes points back to.`,
+            `was never registered, and what local nodes need from it answers 503 until it connects. ` +
+            `This line is what a later 404 on one of its routes points back to.`,
         );
         return undefined;
       }
@@ -1398,6 +1389,10 @@ interface MembershipContext {
   bus: Bus;
   logger: Logger;
   table: RemoteTable;
+  /** Tokens served degraded since boot (#96); `run` is filled in when a late teapot exports one. */
+  degraded: Map<string, { run?: Runner }>;
+  /** Teapots absent at boot that have not connected yet. */
+  waiting: Set<string>;
 }
 
 /** Applies one teapot's routes after boot and emits `mesh:routes` when the table actually changed. */
@@ -1438,6 +1433,82 @@ function connectTeapot(
   });
 }
 
+/**
+ * Serves degraded every token a local node needs that nothing produces, because an absent teapot may
+ * be the one that exports it (#96). Nobody can know: it never sent a manifest. Each token becomes a
+ * request-scope step that answers 503 until a late teapot exports it, and the boot goes on. A typo
+ * looks the same from here, so the warn carries the did-you-mean hint; with every teapot connected
+ * the boot still fails on it, since then the mesh was searched.
+ *
+ * Request scope only, by design: a remote value can fail at registration, after it, or in the
+ * middle of a request, so the mesh contributes virtual steps and never providers.
+ */
+function degradeUnproduced(ctx: MembershipContext, registry: Registry, absent: string[]): void {
+  const produced = new Set([...registry.providerNodes, ...registry.stepNodes].flatMap((node) => node.provides));
+  const seeds = new Set([...REQUEST_SEEDS, 'bus']); // 'bus' keeps its own boot error
+  const needed = [...registry.stepNodes, ...registry.routePlans].flatMap((node) => node.needs);
+  const bounds = lateBounds(ctx.mesh);
+  // No late retry means nothing will ever arrive, so no client is told to come back.
+  const headers = bounds ? { 'retry-after': String(Math.max(1, Math.ceil(bounds.initial / 1000))) } : undefined;
+
+  for (const token of new Set(needed)) {
+    if (produced.has(token) || seeds.has(token)) continue;
+    const slot: { run?: Runner } = {};
+    ctx.degraded.set(token, slot);
+    registry.stepNodes.push({ name: token, needs: [], provides: [token], origin: 'mesh:degraded' });
+    registry.setRunner(token, (req: unknown) =>
+      slot.run
+        ? slot.run(req)
+        : Promise.reject(
+            new HttpError(503, `mesh: '${token}' is degraded, no connected teapot exports it`, undefined, headers),
+          ),
+    );
+
+    const hint = nearest(token, produced);
+    ctx.logger.warn(
+      `mesh: nothing provides '${token}' and these teapots did not connect: ${absent.join(', ')} — serving ` +
+        `it degraded (503) until one of them exports it.${hint ? ` Did you mean '${hint}'?` : ''}`,
+    );
+    ctx.bus.emit('mesh:degraded', { name: token });
+  }
+}
+
+/**
+ * A late teapot's steps fill the degraded tokens it exports (#96); the rest stay out, because the
+ * graph was fixed at boot without them. Once every absent teapot has connected, a token still
+ * degraded is exported by nobody — almost always a typo — and says so once.
+ */
+function adoptLateSteps(ctx: MembershipContext, url: string, steps: { name: string; run: Runner }[]): void {
+  const ignored: string[] = [];
+
+  for (const step of steps) {
+    const slot = ctx.degraded.get(step.name);
+
+    if (!slot || slot.run) {
+      ignored.push(step.name);
+      continue;
+    }
+
+    slot.run = step.run;
+    ctx.logger.info(`mesh: '${step.name}' is served by ${url} now, no longer degraded`);
+    ctx.bus.emit('mesh:restored', { name: step.name });
+  }
+
+  if (ignored.length)
+    ctx.logger.warn(
+      `mesh: teapot ${url} connected after boot — its routes are served now, but its steps ` +
+        `(${ignored.join(', ')}) are not: the graph was fixed at boot without them.`,
+    );
+
+  ctx.waiting.delete(url);
+  const orphans = [...ctx.degraded].filter(([, slot]) => !slot.run).map(([token]) => token);
+  if (!ctx.waiting.size && orphans.length)
+    ctx.logger.error(
+      `mesh: every teapot has connected and none exports ${orphans.map((t) => `'${t}'`).join(', ')} — ` +
+        `these answer 503 until a restart. Check the token names.`,
+    );
+}
+
 /** Backoff bounds for retrying a late teapot: the reconnect ones, or nothing when reconnect is off. */
 function lateBounds(mesh: MeshConfig): { initial: number; max: number } | undefined {
   if (mesh.reconnect === false) return undefined;
@@ -1473,11 +1544,7 @@ function retryLateTeapot(
       if (stopped) return link.close();
       holder.link = link;
       const { steps, routes } = buildRemote(link);
-      if (steps.length)
-        ctx.logger.warn(
-          `mesh: teapot ${teapot.url} connected after boot — its routes are served now, but its steps ` +
-            `(${steps.map((step) => step.name).join(', ')}) are not: the graph was fixed at boot without them.`,
-        );
+      adoptLateSteps(ctx, teapot.url, steps);
       applyMembership(ctx, teapot.url, routes);
     } catch (error) {
       if (stopped) return;
@@ -1526,7 +1593,7 @@ async function spliceRemoteScopes(
     reserved,
     publish,
   );
-  const ctx: MembershipContext = { mesh, bus, logger, table };
+  const ctx: MembershipContext = { mesh, bus, logger, table, degraded: new Map(), waiting: new Set() };
 
   // All teapots connect at once, so N absent ones cost one boot budget rather than N (#95). A refusal
   // still fails the boot immediately; the attempts still running are closed as they land, since
@@ -1558,6 +1625,7 @@ async function spliceRemoteScopes(
 
       if (!link) {
         absent.push(teapot.url);
+        ctx.waiting.add(teapot.url);
         const bounds = lateBounds(mesh);
         if (bounds) meshLinks.push(retryLateTeapot(ctx, teapot, bounds));
         continue;
@@ -1578,6 +1646,8 @@ async function spliceRemoteScopes(
     closeLinks(meshLinks);
     throw err;
   }
+
+  if (absent.length) degradeUnproduced(ctx, registry, absent);
 
   return { meshLinks, absent };
 }

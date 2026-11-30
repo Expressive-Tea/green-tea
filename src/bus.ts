@@ -48,6 +48,11 @@ export type LifecycleEvent =
   // A teacup's remote routes changed after boot (D15): a late teapot connected, a returning one
   // exported a different set, or a link gave up for good. Carries `url`, `added` and `removed`.
   | 'mesh:routes'
+  // A token a local node needs has no producer while a teapot is absent, so it is served degraded:
+  // its requests answer 503 until a late teapot exports it (#96). Once per token, at boot; the
+  // 503s themselves are counted by `request:end`. `mesh:restored` is the same token served again.
+  | 'mesh:degraded'
+  | 'mesh:restored'
   | 'plugin:mounted'
   // Paired: see the guarantee above. `request:start` has no status and no duration — it says a
   // request arrived, not that it routed.

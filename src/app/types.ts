@@ -180,18 +180,21 @@ export interface MeshConfig {
    * passes the teacup warns and starts anyway: every export is a step or a proxied route, so
    * nothing needed that link resolved by boot.
    *
-   * Starting is not degrading, though. A teapot that never connected sent no manifest, so none of
-   * its steps or routes are registered: its routes 404 rather than 503, and a local node that needs
-   * one of its tokens still fails the boot, naming it. A permanent refusal — a wrong secret, a
-   * protocol mismatch — fails at once without spending the grace.
+   * A teapot that never connected sent no manifest, so its routes are not registered: they 404
+   * rather than 503. A token a local node needs that nothing provides is served **degraded**
+   * instead (#96): a request-scope step that answers `503` with `retry-after`, announced once by a
+   * warn and a `mesh:degraded` event. With every teapot connected an unknown token still fails the
+   * boot, so a typo stays a boot error. A permanent refusal — a wrong secret, a protocol mismatch —
+   * fails at once without spending the grace.
    *
    * After boot, such a teapot keeps being retried in the background with the `reconnect` backoff
-   * (not with `reconnect: false`). When it connects, its routes are added to the table and served;
-   * its steps are not, because the graph was validated at boot without them (D15).
+   * (not with `reconnect: false`, and then a degraded token sends no `retry-after`). When it
+   * connects, its routes are served and the degraded tokens it exports serve again
+   * (`mesh:restored`); its other steps are not added, because the graph was fixed at boot (D15).
    *
    * `0` means one attempt and no grace. That is the attempt count boot used to have, and nothing
    * more: exhausting it no longer fails the boot, so a single unreachable teapot still warns and
-   * starts. To make a teapot's absence fatal, have something local `@needs` one of its tokens.
+   * starts.
    */
   bootTimeoutMs?: number;
   /**
