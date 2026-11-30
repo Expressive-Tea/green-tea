@@ -218,3 +218,37 @@ Deno.test('mesh on Deno: three absent teapots boot in about one bootTimeoutMs', 
     await teacup.close();
   }
 });
+
+// #96: a token whose teapot was absent at boot answers 503, then serves once the teapot connects.
+Deno.test('mesh on Deno: a degraded token serves again once its teapot connects late', async () => {
+  const port = freePort();
+  const teacup = createApp({
+    modules: [TeacupModule],
+    experimental: true,
+    logger: { debug() {}, info() {}, warn() {}, error() {} },
+    mesh: {
+      teapots: [{ url: `ws://127.0.0.1:${port}/__mesh__/control`, secret: SECRET }],
+      timeoutMs: 2000,
+      bootTimeoutMs: 0,
+      reconnect: { initialDelayMs: 20, maxDelayMs: 60 },
+    },
+  });
+  let teapot: Awaited<ReturnType<typeof startTeapot>> | undefined;
+
+  try {
+    const down = await teacup.fetch(new Request('http://x/api/local/who'));
+    assertEquals(down.status, 503);
+    assertEquals(down.headers.get('retry-after'), '1');
+    await down.body?.cancel();
+
+    teapot = await startTeapot(port);
+    await settle(400);
+
+    const up = await teacup.fetch(new Request('http://x/api/local/who', { headers: { 'x-token': 'abc' } }));
+    assertEquals(up.status, 200);
+    assertEquals((await up.json()).auth, { token: 'abc' });
+  } finally {
+    await teacup.close();
+    await teapot?.stop();
+  }
+});

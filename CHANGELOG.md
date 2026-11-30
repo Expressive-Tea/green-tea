@@ -10,6 +10,16 @@ npm treats versions as semver and semver forbids leading zeros.
 
 ### Changed
 
+- **Mesh: a token whose teapot is absent at boot is served degraded instead of failing the boot**
+  (#96, supersedes #56). When a local node `@needs` a token nothing provides and at least one
+  teapot did not connect, the teacup registers a request-scope step for it that answers `503`
+  with `retry-after`, warns once naming the token, the absent teapots and a did-you-mean hint, and
+  emits `mesh:degraded`. When a late teapot exports the token it serves again (`mesh:restored`).
+  If every late teapot connects and none exports it, one error says so (almost always a typo).
+  With every teapot connected at boot an unknown token still fails the boot. The mesh contributes
+  request-scope steps only, never providers. New events: `mesh:degraded`, `mesh:restored`.
+  Mesh is `@experimental`; no other API change.
+
 - **Mesh: teapots connect in parallel at boot** (#95). Each absent teapot used to cost its own
   `bootTimeoutMs` before the next one was tried, so three absent teapots held the boot for three
   budgets; now they cost one. Remote steps and routes still register in config order, so the graph
