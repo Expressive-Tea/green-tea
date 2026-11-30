@@ -203,6 +203,7 @@ async function handleRpc(
   exportedRoutes: Set<string>,
 ): Promise<void> {
   const { id, name } = frame;
+  const started = performance.now();
 
   try {
     const result = await resolveRpc(frame, deps, exportedScopes, exportedRoutes);
@@ -230,7 +231,16 @@ async function handleRpc(
     // `errorToResponse` masks it. The full error stays on this side, in the event below.
     const message = isHttpError(err) || status < 500 ? (err as Error).message : 'Internal Server Error';
 
-    deps.bus?.emit('mesh:rpc:error', { name, error: err });
+    // No peer identity on this side until per-teacup identity lands (M8); the request's ids join it
+    // to the teacup's own `mesh:rpc:error` for the same call (#97).
+    deps.bus?.emit('mesh:rpc:error', {
+      name,
+      error: err,
+      status,
+      durationMs: performance.now() - started,
+      requestId: frame.ctx?.correlation?.requestId,
+      traceId: frame.ctx?.correlation?.traceId,
+    });
     await reply(socket, { type: 'rpc-res', id, ok: false, error: { message, status } });
   }
 }

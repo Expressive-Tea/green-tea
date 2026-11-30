@@ -41,6 +41,11 @@ export type LifecycleEvent =
   | 'mesh:connect'
   | 'mesh:disconnect'
   | 'mesh:rpc:error'
+  // One teacup→teapot RPC that answered (#97): `name` the token or route pattern, `url` the
+  // teapot, `durationMs` the round trip, plus the request's `requestId`/`traceId`. Its failures
+  // (an error answer, a 504 timeout, a 503 when the link drops mid-call) are `mesh:rpc:error`
+  // with the same fields and `status`.
+  | 'mesh:rpc'
   // A boot-time connect attempt that failed and will be retried until `bootTimeoutMs` passes.
   // Separate from `mesh:disconnect`, which is a link that was up and went away — this one never
   // came up, and a deploy watching for trouble wants to tell those apart.
@@ -133,7 +138,10 @@ export interface EventPayload {
    * framework does not know what was sent, and will not guess.
    */
   status?: number;
-  /** `mesh:routes`: the teapot whose routes changed. */
+  /**
+   * The teapot a teacup-side mesh event concerns: `mesh:connect`, `mesh:disconnect`, `mesh:rpc`,
+   * `mesh:rpc:error` and `mesh:routes`. Bounded by `MeshConfig.teapots`, so it is safe as a label.
+   */
   url?: string;
   /** `mesh:routes`: routes added to the remote table, as `'METHOD /pattern'`. */
   added?: string[];
