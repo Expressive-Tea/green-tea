@@ -84,6 +84,7 @@ function readViewFile(views: string | undefined, path: string): string {
   } catch (err) {
     throw new Error(
       `@Html('${path}') could not read '${full}' — on a runtime without a filesystem (edge), return a string from @Html instead. (${(err as Error).message})`,
+      { cause: err },
     );
   }
 }

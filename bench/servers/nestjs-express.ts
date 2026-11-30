@@ -12,6 +12,6 @@ async function main() {
   await app.listen(0, '0.0.0.0');
   const server = app.getHttpServer();
   server.keepAliveTimeout = 5000; // parity (works on Node http.Server after listen)
-  console.log(`READY ${server.address().port}`);
+  console.log(`READY ${(server.address() as { port: number }).port}`);
 }
 main().catch((e) => { console.error(e); process.exit(1); });
