@@ -187,3 +187,29 @@ test('mesh on Bun: a reconnecting teapot keeps its routes with 503 + retry-after
     await teacup.close();
   }
 });
+
+// #95: absent teapots connect in parallel, so three of them cost one boot budget, not three.
+@Module({ mountpoint: '/api', controllers: [] })
+class EmptyModule {}
+
+test('mesh on Bun: three absent teapots boot in about one bootTimeoutMs', async () => {
+  const teacup = createApp({
+    modules: [EmptyModule],
+    experimental: true,
+    logger: { debug() {}, info() {}, warn() {}, error() {} },
+    mesh: {
+      teapots: [9, 10, 11].map((port) => ({ url: `ws://127.0.0.1:${port}/x`, secret: SECRET })),
+      secret: SECRET,
+      bootTimeoutMs: 600,
+    },
+  });
+
+  try {
+    const started = Date.now();
+    await teacup.ready();
+    const elapsed = Date.now() - started;
+    expect(elapsed).toBeLessThan(1500);
+  } finally {
+    await teacup.close();
+  }
+}, 15_000);

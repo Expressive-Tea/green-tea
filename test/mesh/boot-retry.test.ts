@@ -310,4 +310,57 @@ describe('mesh boot retry', () => {
       await teacup.close();
     }
   }, 15_000);
+
+  it('connects absent teapots in parallel, so three of them cost one boot budget (#95)', async () => {
+    // Sequential connects spent bootTimeoutMs per absent teapot: 3 × 600ms here, ~1.8s.
+    const teacup = createApp({
+      modules: [LocalOnlyModule],
+      experimental: true,
+      logger: collect().logger,
+      mesh: {
+        teapots: [9, 10, 11].map((port) => ({ url: `ws://127.0.0.1:${port}/x`, secret: 's' })),
+        secret: 's',
+        bootTimeoutMs: 600,
+      },
+    });
+
+    try {
+      const started = Date.now();
+      await teacup.ready();
+      expect(Date.now() - started).toBeLessThan(1500);
+    } finally {
+      await teacup.close();
+    }
+  }, 15_000);
+
+  it('still fails fast on a refusal while another teapot is absent', async () => {
+    // In parallel the refusal no longer waits for the absent teapot's budget to run out first.
+    const teapot = createApp({ modules: [TeapotModule], experimental: true, mesh: { secret: 'good' } });
+    const server = await teapot.listen(0);
+    const port = (server.address() as { port: number }).port;
+
+    const teacup = createApp({
+      modules: [TeacupModule],
+      experimental: true,
+      logger: collect().logger,
+      mesh: {
+        teapots: [
+          { url: 'ws://127.0.0.1:9/x', secret: 's' },
+          { url: `ws://127.0.0.1:${port}/__mesh__/control`, secret: 'WRONG' },
+        ],
+        timeoutMs: 500,
+        bootTimeoutMs: 30_000,
+      },
+    });
+
+    try {
+      const started = Date.now();
+      await expect(teacup.ready()).rejects.toThrow(/mesh/);
+      expect(Date.now() - started).toBeLessThan(3000);
+    } finally {
+      await teacup.close();
+      await teapot.close();
+      server.close();
+    }
+  }, 40_000);
 });
