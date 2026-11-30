@@ -137,6 +137,13 @@ export interface MeshConfig {
   /** How long an RPC may wait for its teapot before failing with 504 (default: 30s). */
   timeoutMs?: number;
   /**
+   * Teapot side: how many RPCs one connected teacup may have running at once (default: 256). Over
+   * the cap a call is refused before any work starts, and the teacup's client gets `503` with
+   * `retry-after`. A teacup that times out a call does not cancel it on the teapot, so without a
+   * cap a slow step lets one peer pile up unbounded work. Counted per connection.
+   */
+  maxInflightPerPeer?: number;
+  /**
    * Gap between heartbeat pings to each teapot (default: 15s). Two unanswered rounds close the
    * link, so a half-open connection surfaces as an immediate 503 instead of every request paying
    * `timeoutMs` first. Lower it to notice a dead teapot sooner, at the cost of more chatter.

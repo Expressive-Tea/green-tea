@@ -180,7 +180,9 @@ function settleRpcResponse(
     // "0" or "1" where every other emitter reports what failed — including the teapot's own
     // emit for the same call, which made the two sides of one failure impossible to line up.
     bus?.emit('mesh:rpc:error', { ...entry.event(), status: frame.error.status ?? 500, error: frame.error });
-    entry.reject(new HttpError(frame.error.status ?? 500, frame.error.message));
+    // A teapot's 503 is load shedding (maxInflightPerPeer): tell the client when to come back.
+    const headers = frame.error.status === 503 ? { 'retry-after': '1' } : undefined;
+    entry.reject(new HttpError(frame.error.status ?? 500, frame.error.message, undefined, headers));
   }
 }
 

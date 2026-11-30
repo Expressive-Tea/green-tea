@@ -1831,6 +1831,9 @@ function buildMeshControl(
   }
 
   if (!mesh?.secret || !hasExports) return undefined;
+  const cap = mesh.maxInflightPerPeer;
+  if (cap !== undefined && !(Number.isInteger(cap) && cap > 0))
+    throw new Error(`mesh.maxInflightPerPeer must be a positive integer, got ${String(cap)}`);
   const { container, orderedProviders, orderedSteps } = deps;
   const { bus, providedSeed, planSteps, onError, logger } = deps.deps;
   const manifest = buildManifest({ steps: exportedSteps, routes: exportedRoutes });
@@ -1917,6 +1920,7 @@ function buildMeshControl(
     resolveRoute,
     bus,
     maxBodyBytes: deps.maxBodyBytes,
+    maxInflightPerPeer: mesh.maxInflightPerPeer,
   });
 }
 

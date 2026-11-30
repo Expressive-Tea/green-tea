@@ -570,6 +570,7 @@ export interface MeshConfig {
     allowInsecure?: boolean;
     bootTimeoutMs?: number;
     heartbeatMs?: number;
+    maxInflightPerPeer?: number;
     onManifestChange?: 'refuse';
     reconnect?: boolean | {
         initialDelayMs?: number;
@@ -592,6 +593,7 @@ export interface MeshControlDeps {
     // (undocumented)
     manifest: Manifest;
     maxBodyBytes?: number;
+    maxInflightPerPeer?: number;
     // (undocumented)
     resolveRoute: (name: string, env: RequestEnvelope) => Promise<ResponseShape>;
     // (undocumented)
