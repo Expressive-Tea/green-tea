@@ -8,6 +8,14 @@ npm treats versions as semver and semver forbids leading zeros.
 
 ## [Unreleased]
 
+### Changed
+
+- **Mesh: teapots connect in parallel at boot** (#95). Each absent teapot used to cost its own
+  `bootTimeoutMs` before the next one was tried, so three absent teapots held the boot for three
+  budgets; now they cost one. Remote steps and routes still register in config order, so the graph
+  does not depend on which teapot answers first. A refusal (wrong secret) still fails the boot at
+  once, without waiting for an absent teapot's budget. Mesh is `@experimental`; no API change.
+
 ## [26.11.0-rc.2] - 2026-11-23
 
 ### Added

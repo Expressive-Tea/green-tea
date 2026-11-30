@@ -1528,10 +1528,33 @@ async function spliceRemoteScopes(
   );
   const ctx: MembershipContext = { mesh, bus, logger, table };
 
+  // All teapots connect at once, so N absent ones cost one boot budget rather than N (#95). A refusal
+  // still fails the boot immediately; the attempts still running are closed as they land, since
+  // nothing else will ever hold their links.
+  const holders = teapots.map((): { link?: Link } => ({}));
+  const attempts = teapots.map((teapot, i) =>
+    connectUntilDeadline(mesh, bus, logger, teapot.url, () => connectTeapot(ctx, teapot, holders[i]!)),
+  );
+  let links: (Link | undefined)[];
+
   try {
-    for (const teapot of teapots) {
-      const holder: { link?: Link } = {};
-      const link = await connectUntilDeadline(mesh, bus, logger, teapot.url, () => connectTeapot(ctx, teapot, holder));
+    links = await Promise.all(attempts);
+  } catch (err) {
+    for (const attempt of attempts)
+      attempt.then(
+        (link) => link?.close(),
+        () => {},
+      );
+    throw err;
+  }
+
+  // Registration walks the config order, not arrival order, so the graph is the same on every boot.
+  meshLinks.push(...links.filter((link): link is Link => link !== undefined));
+
+  try {
+    for (const [i, teapot] of teapots.entries()) {
+      const link = links[i];
+      const holder = holders[i]!;
 
       if (!link) {
         absent.push(teapot.url);
@@ -1541,7 +1564,6 @@ async function spliceRemoteScopes(
       }
 
       holder.link = link;
-      meshLinks.push(link);
       const { steps, routes } = buildRemote(link);
       const origin = `mesh:${teapot.url}`;
 
