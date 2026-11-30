@@ -91,6 +91,8 @@ const CASES: Case[] = [
   // takes the compressed frame sink, whose drain wait is a different emitter.
   { name: 'static 2KB file', path: '/app.js', env: { GT_STATIC: '1' } },
   { name: 'sse 100 events', path: '/sse' },
+  // One teacup→teapot round trip per request, both in the server process (#95–#98).
+  { name: 'mesh rpc (1 remote step)', path: '/mesh', env: { GT_MESH: '1' } },
   { name: 'sse 100 events + gzip', path: '/sse', env: { GT_COMPRESS: '1' }, headers: { 'accept-encoding': 'gzip' } },
 ];
 
