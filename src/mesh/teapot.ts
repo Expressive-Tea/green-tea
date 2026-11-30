@@ -107,7 +107,15 @@ export interface MeshControlDeps {
    * ({@link controlFrameLimit}). Defaults to the 1 MB body default.
    */
   maxBodyBytes?: number;
+  /** In-flight RPCs one peer may hold before the next answers 503 (#98). Default {@link MAX_INFLIGHT_PER_PEER}. */
+  maxInflightPerPeer?: number;
 }
+
+/**
+ * Default cap on one peer's concurrent RPCs. A teacup that times out a call does not cancel it here
+ * (that is the cancel frame's job), so without a cap a slow step lets one peer pile up unbounded work.
+ */
+const MAX_INFLIGHT_PER_PEER = 256;
 
 /** The rpc-req member of the {@link Frame} union. */
 type RpcReqFrame = Extract<Frame, { type: 'rpc-req' }>;
@@ -254,6 +262,8 @@ async function serveFrames(
   maxFrameChars: number,
 ): Promise<void> {
   let authed = false;
+  let inflight = 0; // this peer's RPCs still running (#98)
+  const maxInflight = deps.maxInflightPerPeer ?? MAX_INFLIGHT_PER_PEER;
   // Armed before the loop, and cleared by the handshake. An unauthenticated peer that simply
   // says nothing is indistinguishable from a slow one until this fires.
   const handshakeTimer = setTimeout(() => {
@@ -297,7 +307,27 @@ async function serveFrames(
       // deliberately not awaited: RPCs overlap, exactly as they did under the `ws.on('message')`
       // listener. The id-keyed `pending` map on the peer exists to allow in-flight concurrency —
       // awaiting here would silently serialize every mesh call.
-      void handleRpc(socket, frame, deps, exportedScopes, exportedRoutes);
+      // Over the cap the call is refused before any work starts; the teacup turns this 503 into a
+      // `retry-after` for its client. Per connection, which is per peer until identity lands (M8).
+      if (inflight >= maxInflight) {
+        deps.bus?.emit('mesh:rpc:error', {
+          name: frame.name,
+          status: 503,
+          error: new Error('mesh peer over maxInflightPerPeer'),
+        });
+        void reply(socket, {
+          type: 'rpc-res',
+          id: frame.id,
+          ok: false,
+          error: { message: `mesh: too many concurrent calls from this peer (max ${maxInflight})`, status: 503 },
+        });
+        continue;
+      }
+
+      inflight += 1;
+      void handleRpc(socket, frame, deps, exportedScopes, exportedRoutes).finally(() => {
+        inflight -= 1;
+      });
     }
   } catch {
     /* socket failed; the disconnect emit below is the same signal a clean close gives */

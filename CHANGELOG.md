@@ -10,6 +10,14 @@ npm treats versions as semver and semver forbids leading zeros.
 
 ### Added
 
+- **Mesh: `MeshConfig.maxInflightPerPeer` caps one teacup's concurrent RPCs on a teapot** (#98,
+  default 256). Over the cap a call is refused before any work starts: the teapot answers 503 and
+  emits `mesh:rpc:error` with `status: 503`, and the teacup's client gets `503` with
+  `retry-after: 1`. A teacup that times out a call does not cancel it on the teapot (the cancel
+  frame is #99), so without a cap a slow step let one peer pile up unbounded work. Counted per
+  connection until per-teacup identity lands. A cap that is not a positive integer fails the boot.
+  Mesh is `@experimental`.
+
 - **Mesh: peer and RPC latency on `mesh:*` events** (#97). A new `mesh:rpc` event fires for each
   teacup→teapot call that answered, with `name` (token or route), `url` (the teapot),
   `durationMs` and the request's `requestId`/`traceId`. `mesh:rpc:error` carries the same fields
