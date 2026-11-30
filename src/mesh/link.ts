@@ -1,4 +1,4 @@
-import type { Bus } from '../bus';
+import type { Bus, EventPayload } from '../bus';
 import type { Logger } from '../logger';
 import { HttpError } from '../signals';
 import { connectSocket, type SocketCtor } from '../http/ws-adapter';
@@ -69,6 +69,8 @@ type PendingEntry = {
   resolve: (v: unknown) => void;
   reject: (e: unknown) => void;
   timer: ReturnType<typeof setTimeout>;
+  /** The call's `mesh:rpc` payload as of now: name, teapot url, elapsed ms and the request's ids (#97). */
+  event: () => EventPayload;
 };
 
 /** Mutable per-link state: which socket is current, and whether the application hung up for good. */
@@ -95,9 +97,16 @@ const DEFAULT_MAX_DELAY_MS = 30_000;
  * 503, not a bare Error: a dead upstream is not "this service broke", and the status is what
  * tells a caller it may retry and an operator where to look. A bare Error renders as a 500.
  */
-function rejectAllPending(pending: Map<string, PendingEntry>, reason: string, headers?: Record<string, string>): void {
+function rejectAllPending(
+  pending: Map<string, PendingEntry>,
+  reason: string,
+  headers?: Record<string, string>,
+  bus?: Bus,
+): void {
   for (const [, entry] of pending) {
     clearTimeout(entry.timer);
+    // A call cut off mid-request by the session ending is an RPC failure like any other (#97).
+    bus?.emit('mesh:rpc:error', { ...entry.event(), status: 503, error: new Error(reason) });
     entry.reject(new HttpError(503, reason, undefined, headers));
   }
 
@@ -114,6 +123,7 @@ function sendRpc(
   ctx: RequestEnvelope,
   timeoutMs: number,
   downHeaders?: Record<string, string>,
+  obs?: { bus?: Bus; url: string },
 ): Promise<unknown> {
   // Answer now rather than in timeoutMs. A closed socket cannot deliver the frame, so waiting
   // would make every request to a downed teapot hang for the full timeout (30s by default)
@@ -123,15 +133,26 @@ function sendRpc(
     return Promise.reject(new HttpError(503, `mesh link is down: cannot resolve '${name}'`, undefined, downHeaders));
   }
 
+  const started = performance.now();
+  const event = (): EventPayload => ({
+    name,
+    url: obs?.url,
+    durationMs: performance.now() - started,
+    requestId: ctx.correlation?.requestId,
+    traceId: ctx.correlation?.traceId,
+  });
+
   return new Promise((resolveCall, rejectCall) => {
     // 504: the link is alive but the teapot did not answer in time — a gateway timeout,
     // which is a different operational story from a link that is down.
     const timer = setTimeout(() => {
       pending.delete(id);
-      rejectCall(new HttpError(504, `mesh rpc timeout: ${name}`));
+      const error = new HttpError(504, `mesh rpc timeout: ${name}`);
+      obs?.bus?.emit('mesh:rpc:error', { ...event(), status: 504, error });
+      rejectCall(error);
     }, timeoutMs);
 
-    pending.set(id, { name, resolve: resolveCall, reject: rejectCall, timer });
+    pending.set(id, { name, resolve: resolveCall, reject: rejectCall, timer, event });
     // Not before the socket has room (#41); the timeout already runs, so a teapot that stops
     // reading still answers 504. Settled while waiting (timeout, close): nothing left to send.
     void sendWhenDrained(socket, () =>
@@ -152,12 +173,13 @@ function settleRpcResponse(
   clearTimeout(entry.timer);
 
   if (frame.ok) {
+    bus?.emit('mesh:rpc', entry.event());
     entry.resolve(frame.result);
   } else {
     // `entry.name`, not `frame.id`: the id is a per-link counter, so this event used to report
     // "0" or "1" where every other emitter reports what failed — including the teapot's own
     // emit for the same call, which made the two sides of one failure impossible to line up.
-    bus?.emit('mesh:rpc:error', { name: entry.name, error: frame.error });
+    bus?.emit('mesh:rpc:error', { ...entry.event(), status: frame.error.status ?? 500, error: frame.error });
     entry.reject(new HttpError(frame.error.status ?? 500, frame.error.message));
   }
 }
@@ -517,7 +539,10 @@ export function connectLink(args: {
     // manifest's steps, because the graph is fixed at boot, and takes the returning one's routes.
     manifest: { steps: [], routes: [] },
     rpc: (kind, name, ctx) =>
-      sendRpc(state.socket, pending, String(counter++), kind, name, ctx, timeoutMs, downHeaders()),
+      sendRpc(state.socket, pending, String(counter++), kind, name, ctx, timeoutMs, downHeaders(), {
+        bus: args.bus,
+        url: args.url,
+      }),
     close: () => {
       // Terminal, by contract. `closeLinks` runs on shutdown, and a link that reconnected after
       // the application hung up would leave a process that cannot exit.
@@ -558,10 +583,10 @@ export function connectLink(args: {
   /** End the current session: nothing can be delivered on it, so fail what was waiting. */
   const endSession = (attempt: number): void => {
     state.socket = undefined;
-    args.bus?.emit('mesh:disconnect', { name: args.url });
+    args.bus?.emit('mesh:disconnect', { name: args.url, url: args.url });
     // Scheduled before the rejection, so the 503s carry the real wait in `retry-after`.
     scheduleRetry(attempt);
-    rejectAllPending(pending, `mesh link to ${args.url} is down`, downHeaders());
+    rejectAllPending(pending, `mesh link to ${args.url} is down`, downHeaders(), args.bus);
     // With reconnection off, a link that was up and dropped is gone for good (D15). `adopted`
     // keeps a first connect that never succeeded out of this: that link never escaped.
     if (!bounds) dropWithoutReconnect(adopted, giveUp);
@@ -580,7 +605,7 @@ export function connectLink(args: {
     state.socket = session.socket;
     const returning = adopted;
     adopted = true;
-    args.bus?.emit('mesh:connect', { name: args.url });
+    args.bus?.emit('mesh:connect', { name: args.url, url: args.url });
     reconnected(returning, link, session.manifest, args.onReconnect);
 
     return true;

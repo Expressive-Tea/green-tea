@@ -8,6 +8,16 @@ npm treats versions as semver and semver forbids leading zeros.
 
 ## [Unreleased]
 
+### Added
+
+- **Mesh: peer and RPC latency on `mesh:*` events** (#97). A new `mesh:rpc` event fires for each
+  teacup→teapot call that answered, with `name` (token or route), `url` (the teapot),
+  `durationMs` and the request's `requestId`/`traceId`. `mesh:rpc:error` carries the same fields
+  plus `status`, and now also fires for a 504 timeout and for a call cut off by the link dropping
+  (503). `mesh:connect`/`mesh:disconnect` on the teacup carry `url`. On the teapot,
+  `mesh:rpc:error` gains `status`, `durationMs` and the request ids; it names no peer until
+  per-teacup identity (M8). Existing `EventPayload` fields only. Mesh is `@experimental`.
+
 ### Changed
 
 - **Mesh: a token whose teapot is absent at boot is served degraded instead of failing the boot**
