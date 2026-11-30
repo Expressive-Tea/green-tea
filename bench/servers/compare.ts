@@ -64,6 +64,20 @@ const EXTRA = Number(process.env.GT_ROUTES ?? 0);
 @Module({ mountpoint: '/', steps, controllers: [...fillerRoutes(EXTRA), Bench] })
 class BenchModule {}
 
+// Mesh RPC (GT_MESH=1): a teapot in this same process exports one step, and `/mesh` on the teacup
+// needs it, so every request is one teacup→teapot round trip over the loopback control channel.
+const MESH = process.env.GT_MESH === '1';
+@Step({ provides: 'remote', needs: [], export: true })
+class Remote { run() { return { remote: { ok: true } }; } }
+@Module({ mountpoint: '/', steps: [Remote] })
+class TeapotModule {}
+@Route('/')
+class MeshBench {
+  @Get('/mesh') mesh(@needs('remote') remote: unknown) { return { hello: 'world', remote }; }
+}
+@Module({ mountpoint: '/', controllers: [MeshBench] })
+class MeshModule {}
+
 // A predicate rather than a list: that is the shape `cors.origins` takes a function for, and the
 // one this release stopped evaluating two and three times per request.
 const ALLOWED = new Set(['http://bench.example']);
@@ -79,8 +93,11 @@ const cors =
     : undefined;
 
 // Only passed when asked for, so the file still boots against a revision without compression.
+const teapot = MESH ? createApp({ modules: [TeapotModule], experimental: true, mesh: { secret: 'bench' } }) : undefined;
+let meshUrl = '';
 const app = createApp({
-  modules: [BenchModule],
+  modules: MESH ? [BenchModule, MeshModule] : [BenchModule],
+  ...(MESH ? { experimental: true, mesh: { teapots: [{ get url() { return meshUrl; }, secret: 'bench' }] } } : {}),
   security: process.env.GT_SECURE === '1',
   ...(cors ? { cors } : {}),
   ...(process.env.GT_COMPRESS === '1' ? { compression: true } : {}),
@@ -90,7 +107,7 @@ const app = createApp({
 
 // Each runtime through its own adapter, the way an app deploys there: Deno and Bun take the fetch
 // path (`src/http/web.ts`), Node the `node:http` one. `AB_RUNTIME` in the harness picks the binary.
-async function listen(): Promise<number> {
+async function listen(app: ReturnType<typeof createApp>): Promise<number> {
   const g = globalThis as { Deno?: unknown; Bun?: unknown };
   if (g.Deno) {
     const { serveDeno } = await import('../../src/deno');
@@ -108,8 +125,13 @@ async function listen(): Promise<number> {
 }
 
 async function main() {
+  // A mesh graph is finalized at boot, once the teapot has answered, so introspection waits for it.
+  if (teapot) {
+    meshUrl = `ws://127.0.0.1:${await listen(teapot)}/__mesh__/control`;
+    await app.ready();
+  }
   try { if (app.inspect('/hello').length === 0) throw new Error('empty'); }
   catch { console.error('DECORATORS_NOT_APPLIED'); process.exit(1); }
-  console.log(`READY ${await listen()}`);
+  console.log(`READY ${await listen(app)}`);
 }
 main().catch((e) => { console.error(e); process.exit(1); });

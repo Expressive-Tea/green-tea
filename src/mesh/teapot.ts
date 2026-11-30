@@ -209,9 +209,27 @@ async function handleRpc(
   deps: MeshControlDeps,
   exportedScopes: Set<string>,
   exportedRoutes: Set<string>,
+  peer: { inflight: number },
+): Promise<void> {
+  const started = performance.now();
+
+  try {
+    await serveRpc(socket, frame, deps, exportedScopes, exportedRoutes, started);
+  } finally {
+    peer.inflight -= 1; // here rather than a `.finally()` per call: one promise less on the hot path
+  }
+}
+
+/** The body of {@link handleRpc}: resolve, check transportability, and frame the answer. */
+async function serveRpc(
+  socket: WsSocket,
+  frame: RpcReqFrame,
+  deps: MeshControlDeps,
+  exportedScopes: Set<string>,
+  exportedRoutes: Set<string>,
+  started: number,
 ): Promise<void> {
   const { id, name } = frame;
-  const started = performance.now();
 
   try {
     const result = await resolveRpc(frame, deps, exportedScopes, exportedRoutes);
@@ -262,7 +280,7 @@ async function serveFrames(
   maxFrameChars: number,
 ): Promise<void> {
   let authed = false;
-  let inflight = 0; // this peer's RPCs still running (#98)
+  const peer = { inflight: 0 }; // this peer's RPCs still running (#98); handleRpc decrements it
   const maxInflight = deps.maxInflightPerPeer ?? MAX_INFLIGHT_PER_PEER;
   // Armed before the loop, and cleared by the handshake. An unauthenticated peer that simply
   // says nothing is indistinguishable from a slow one until this fires.
@@ -309,7 +327,7 @@ async function serveFrames(
       // awaiting here would silently serialize every mesh call.
       // Over the cap the call is refused before any work starts; the teacup turns this 503 into a
       // `retry-after` for its client. Per connection, which is per peer until identity lands (M8).
-      if (inflight >= maxInflight) {
+      if (peer.inflight >= maxInflight) {
         deps.bus?.emit('mesh:rpc:error', {
           name: frame.name,
           status: 503,
@@ -324,10 +342,8 @@ async function serveFrames(
         continue;
       }
 
-      inflight += 1;
-      void handleRpc(socket, frame, deps, exportedScopes, exportedRoutes).finally(() => {
-        inflight -= 1;
-      });
+      peer.inflight += 1;
+      void handleRpc(socket, frame, deps, exportedScopes, exportedRoutes, peer);
     }
   } catch {
     /* socket failed; the disconnect emit below is the same signal a clean close gives */
