@@ -10,6 +10,31 @@ npm treats versions as semver and semver forbids leading zeros.
 
 ### Added
 
+- **Mesh: mutual TLS between teacup and teapot** (#102). A teapot entry takes `tls: { cert, key,
+  ca }`, and the teacup presents that client certificate on its `wss://` link. The teapot side is
+  the existing `createApp({ tls: { key, cert, ca, requestCert: true, rejectUnauthorized: true } })`
+  served with `app.listen()`, which requires and verifies the certificate on Node, Deno and Bun
+  alike; a teacup with no certificate or one the CA did not sign never reaches the handshake.
+  `serveDeno` cannot do this (`Deno.serve` has no client-certificate option), so a Deno teapot
+  uses `listen()`. `TlsOptions` does not declare `requestCert` or `rejectUnauthorized`, and the
+  API freeze keeps it that way until stable, so pass them `as TlsOptions` for now; `listen()`
+  hands them to `node:https` as given. mTLS decides which teacups may connect, not who they are: Bun exposes no peer
+  certificate, so identity stays `mesh.secrets` on every runtime. The client goes through the
+  `ws` peer dependency on all three runtimes (no platform WebSocket takes a client certificate the
+  same way), so a teapot with `tls` fails `createApp` without it, as does `tls` on a `ws://`
+  url or a `cert` without its `key`. `ca` alone trusts a private teapot without presenting a
+  certificate. Mesh is `@experimental`.
+
+- **Mesh: per-teacup identity and secret rotation with `MeshConfig.secrets`** (#101). A teapot can
+  give each teacup its own secret, keyed by an id: `secrets: { web: 's1', jobs: ['old', 'new'] }`.
+  The teacup sends its secret as before, and the teapot knows who it is from which secret matched,
+  so the `hello` frame and protocol v1 are unchanged and existing teacups need no change. The id is
+  `scope` on the teapot's `mesh:connect`, `mesh:disconnect` and `mesh:rpc:error` (unset under
+  the shared `secret`). An array accepts every secret in it, which rotates a secret without
+  downtime. Setting both `secret` and `secrets`, two teacups sharing a secret, or an empty secret
+  or list fails the boot. Every configured secret is compared on each handshake, with no early
+  exit. Mesh is `@experimental`.
+
 - **Mesh: `MeshConfig.maxInflightPerPeer` caps one teacup's concurrent RPCs on a teapot** (#98,
   default 256). Over the cap a call is refused before any work starts: the teapot answers 503 and
   emits `mesh:rpc:error` with `status: 503`, and the teacup's client gets `503` with

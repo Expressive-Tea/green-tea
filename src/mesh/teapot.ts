@@ -83,6 +83,55 @@ export function buildManifest(args: { steps: string[]; routes: RouteEntry[] }): 
   return { steps: [...args.steps], routes: args.routes };
 }
 
+/** One accepted secret and the teacup it identifies; no id under a shared `secret`. */
+type SecretEntry = { id: string | undefined; secret: string };
+
+/** An authenticated control connection: who it is (#101) and its RPCs still running (#98). */
+type Peer = { inflight: number; id: string | undefined };
+
+/**
+ * Flatten `secret` / `secrets` into the list the handshake checks, refusing what would make an
+ * identity ambiguous or a secret empty. The id comes from *which* secret matched, so the hello frame
+ * stays as it is (protocol v1) and an older teacup authenticates unchanged.
+ */
+function secretEntries(deps: Pick<MeshControlDeps, 'secret' | 'secrets'>): SecretEntry[] {
+  if (deps.secret !== undefined && deps.secrets !== undefined)
+    throw new Error('mesh: set mesh.secret or mesh.secrets, not both');
+  const entries: SecretEntry[] =
+    deps.secrets === undefined
+      ? [{ id: undefined, secret: deps.secret as string }]
+      : Object.entries(deps.secrets).flatMap(([id, value]) =>
+          (Array.isArray(value) ? value : [value]).map((secret) => ({ id, secret })),
+        );
+  if (deps.secrets !== undefined && Object.values(deps.secrets).some((v) => Array.isArray(v) && v.length === 0))
+    throw new Error('mesh.secrets: a teacup needs at least one secret');
+  const owner = new Map<string, string | undefined>();
+
+  for (const { id, secret } of entries) {
+    if (typeof secret !== 'string' || secret === '')
+      throw new Error(`mesh: ${id === undefined ? 'mesh.secret' : `mesh.secrets['${id}']`} must be a non-empty string`);
+    // Two teacups on one secret: whichever matched first would win, so the identity is a guess.
+    if (owner.has(secret) && owner.get(secret) !== id)
+      throw new Error(`mesh.secrets: '${owner.get(secret)}' and '${id}' share a secret, so neither can be told apart`);
+    owner.set(secret, id);
+  }
+
+  if (!entries.length) throw new Error('mesh.secrets: no teacup configured');
+
+  return entries;
+}
+
+/**
+ * The entry `offered` matches, or undefined. Every entry is compared, with no early exit, so the
+ * time taken says nothing about which teacup (or how many) the teapot knows.
+ */
+function matchSecret(offered: string, keys: SecretEntry[]): SecretEntry | undefined {
+  let found: SecretEntry | undefined;
+  for (const entry of keys) if (safeEqual(offered, entry.secret) && !found) found = entry;
+
+  return found;
+}
+
 function safeEqual(left: string, right: string): boolean {
   const leftBuf = Buffer.from(left);
   const rightBuf = Buffer.from(right);
@@ -97,7 +146,10 @@ function safeEqual(left: string, right: string): boolean {
  * API freeze, so it may change in any release.
  */
 export interface MeshControlDeps {
-  secret: string;
+  /** The one secret every teacup shares; such a peer has no identity. Give this or `secrets`. */
+  secret?: string;
+  /** One secret per teacup, keyed by its id; an array accepts each of its secrets (rotation, #101). */
+  secrets?: Record<string, string | string[]>;
   manifest: Manifest;
   resolveScope: (name: string, env: RequestEnvelope) => Promise<unknown>;
   resolveRoute: (name: string, env: RequestEnvelope) => Promise<ResponseShape>;
@@ -133,11 +185,11 @@ function notExported(name: string): Error {
  * The version is checked *before* the secret: a skewed peer is not an auth failure, and telling it
  * "wrong secret" would send its operator hunting the wrong bug.
  */
-function handleHandshake(socket: WsSocket, frame: Frame, deps: MeshControlDeps): boolean {
+function handleHandshake(socket: WsSocket, frame: Frame, deps: MeshControlDeps, keys: SecretEntry[]): Peer | undefined {
   if (frame.type !== 'hello') {
     socket.close(1008);
 
-    return false;
+    return undefined;
   }
 
   if (frame.v !== MESH_PROTOCOL_VERSION) {
@@ -146,13 +198,15 @@ function handleHandshake(socket: WsSocket, frame: Frame, deps: MeshControlDeps):
       `mesh protocol version mismatch: peer speaks v${frame.v}, this teapot speaks v${MESH_PROTOCOL_VERSION}`,
     );
 
-    return false;
+    return undefined;
   }
 
-  if (!safeEqual(frame.secret, deps.secret)) {
+  const match = matchSecret(frame.secret, keys);
+
+  if (!match) {
     socket.close(1008);
 
-    return false;
+    return undefined;
   }
 
   // The peer holds the secret now: lift the hello-sized bounds its socket was given to the ones
@@ -166,9 +220,9 @@ function handleHandshake(socket: WsSocket, frame: Frame, deps: MeshControlDeps):
       routes: deps.manifest.routes,
     }),
   );
-  deps.bus?.emit('mesh:connect', { name: 'teapot' });
+  deps.bus?.emit('mesh:connect', { name: 'teapot', scope: match.id });
 
-  return true;
+  return { inflight: 0, id: match.id };
 }
 
 /** Resolve an authenticated rpc-req against the exported scopes/routes, enforcing export gating. */
@@ -209,12 +263,12 @@ async function handleRpc(
   deps: MeshControlDeps,
   exportedScopes: Set<string>,
   exportedRoutes: Set<string>,
-  peer: { inflight: number },
+  peer: Peer,
 ): Promise<void> {
   const started = performance.now();
 
   try {
-    await serveRpc(socket, frame, deps, exportedScopes, exportedRoutes, started);
+    await serveRpc(socket, frame, deps, exportedScopes, exportedRoutes, started, peer.id);
   } finally {
     peer.inflight -= 1; // here rather than a `.finally()` per call: one promise less on the hot path
   }
@@ -228,6 +282,7 @@ async function serveRpc(
   exportedScopes: Set<string>,
   exportedRoutes: Set<string>,
   started: number,
+  teacup: string | undefined,
 ): Promise<void> {
   const { id, name } = frame;
 
@@ -257,10 +312,11 @@ async function serveRpc(
     // `errorToResponse` masks it. The full error stays on this side, in the event below.
     const message = isHttpError(err) || status < 500 ? (err as Error).message : 'Internal Server Error';
 
-    // No peer identity on this side until per-teacup identity lands (M8); the request's ids join it
-    // to the teacup's own `mesh:rpc:error` for the same call (#97).
+    // `scope` names the calling teacup (#101), unset under a shared `secret`; the request's ids
+    // join it to the teacup's own `mesh:rpc:error` for the same call (#97).
     deps.bus?.emit('mesh:rpc:error', {
       name,
+      scope: teacup,
       error: err,
       status,
       durationMs: performance.now() - started,
@@ -278,14 +334,15 @@ async function serveFrames(
   exportedScopes: Set<string>,
   exportedRoutes: Set<string>,
   maxFrameChars: number,
+  keys: SecretEntry[],
 ): Promise<void> {
-  let authed = false;
-  const peer = { inflight: 0 }; // this peer's RPCs still running (#98); handleRpc decrements it
+  // Set by the handshake: who the peer is, and its RPCs still running (#98; handleRpc decrements)
+  let peer: Peer | undefined;
   const maxInflight = deps.maxInflightPerPeer ?? MAX_INFLIGHT_PER_PEER;
   // Armed before the loop, and cleared by the handshake. An unauthenticated peer that simply
   // says nothing is indistinguishable from a slow one until this fires.
   const handshakeTimer = setTimeout(() => {
-    if (!authed) socket.close(1008, 'mesh handshake timeout');
+    if (!peer) socket.close(1008, 'mesh handshake timeout');
   }, HANDSHAKE_TIMEOUT_MS);
   handshakeTimer.unref?.();
 
@@ -295,7 +352,7 @@ async function serveFrames(
 
       // Checked before `decode`, because decoding is the expensive part being defended. Until the
       // handshake, nothing larger than a hello is parsed, whatever the socket in front allowed.
-      if (raw.length > (authed ? maxFrameChars : HELLO_FRAME_BYTES)) {
+      if (raw.length > (peer ? maxFrameChars : HELLO_FRAME_BYTES)) {
         socket.close(1009, 'mesh frame too large');
         break;
       }
@@ -308,9 +365,9 @@ async function serveFrames(
         continue; // undecodable frames are ignored, as before
       }
 
-      if (!authed) {
-        authed = handleHandshake(socket, frame, deps);
-        if (authed) clearTimeout(handshakeTimer);
+      if (!peer) {
+        peer = handleHandshake(socket, frame, deps, keys);
+        if (peer) clearTimeout(handshakeTimer);
         continue;
       }
 
@@ -326,10 +383,11 @@ async function serveFrames(
       // listener. The id-keyed `pending` map on the peer exists to allow in-flight concurrency —
       // awaiting here would silently serialize every mesh call.
       // Over the cap the call is refused before any work starts; the teacup turns this 503 into a
-      // `retry-after` for its client. Per connection, which is per peer until identity lands (M8).
+      // `retry-after` for its client. Per connection: a teacup with two links holds two budgets.
       if (peer.inflight >= maxInflight) {
         deps.bus?.emit('mesh:rpc:error', {
           name: frame.name,
+          scope: peer.id,
           status: 503,
           error: new Error('mesh peer over maxInflightPerPeer'),
         });
@@ -349,7 +407,7 @@ async function serveFrames(
     /* socket failed; the disconnect emit below is the same signal a clean close gives */
   } finally {
     clearTimeout(handshakeTimer);
-    deps.bus?.emit('mesh:disconnect', { name: 'teapot' });
+    deps.bus?.emit('mesh:disconnect', { name: 'teapot', scope: peer?.id });
   }
 }
 
@@ -367,6 +425,7 @@ export function createMeshControl(deps: MeshControlDeps): {
   const exportedScopes = new Set(deps.manifest.steps);
   const exportedRoutes = new Set(deps.manifest.routes.map((route) => `${route.method} ${route.pattern}`));
   const maxFrameChars = controlFrameLimit(deps.maxBodyBytes);
+  const keys = secretEntries(deps);
 
   return {
     path: MESH_CONTROL_PATH,
@@ -384,7 +443,7 @@ export function createMeshControl(deps: MeshControlDeps): {
      * does synchronously, so the loop is live before any frame can arrive.
      */
     handle(socket: WsSocket): Promise<void> {
-      return serveFrames(socket, deps, exportedScopes, exportedRoutes, maxFrameChars);
+      return serveFrames(socket, deps, exportedScopes, exportedRoutes, maxFrameChars, keys);
     },
   };
 }

@@ -132,8 +132,41 @@ export interface RoutePlan {
  * API freeze, so it may change in any release.
  */
 export interface MeshConfig {
+  /** Teapot side: the one secret every teacup shares. Such a teacup has no identity; see `secrets`. */
   secret?: string;
-  teapots?: Array<{ url: string; secret: string }>;
+  /**
+   * Teapot side, instead of `secret`: one secret per teacup, keyed by its id (#101). The teacup sends
+   * its secret as before, and the teapot knows who it is from which one matched: the id is `scope` on
+   * the teapot's `mesh:connect`, `mesh:disconnect` and `mesh:rpc:error`.
+   *
+   * An array accepts every secret in it, which is how a secret rotates without downtime: add the
+   * new one, move the teacup over, then drop the old one. Two teacups may not share a secret, and an
+   * empty secret or list fails the boot.
+   */
+  secrets?: Record<string, string | string[]>;
+  /**
+   * Teacup side: the teapots to connect to. `tls` is for a `wss://` teapot that requires a client
+   * certificate (mutual TLS, #102): `cert` and `key` are this teacup's, PEM, and `ca` the
+   * authority that signed the teapot's own certificate when the runtime would not trust it.
+   * `ca` alone trusts a private teapot without presenting a certificate.
+   *
+   * mTLS decides *which* teacups may open the connection; the teapot does not read an identity
+   * from the certificate (Bun exposes none), so identity stays `mesh.secrets`. The teapot side is
+   * `createApp({ tls: { key, cert, ca, requestCert: true, rejectUnauthorized: true } })` served with
+   * `app.listen()`, on Node, Deno and Bun alike. `serveDeno` cannot require a client certificate.
+   * `TlsOptions` is frozen until stable and does not declare `requestCert` or `rejectUnauthorized`;
+   * `listen()` passes them to `node:https` as given, so write the object `as TlsOptions` for now.
+   * The client goes through the `ws` peer dependency, on every runtime, so it must be installed.
+   */
+  teapots?: Array<{
+    url: string;
+    secret: string;
+    tls?: {
+      cert?: string | Uint8Array;
+      key?: string | Uint8Array;
+      ca?: string | Uint8Array | Array<string | Uint8Array>;
+    };
+  }>;
   /** How long an RPC may wait for its teapot before failing with 504 (default: 30s). */
   timeoutMs?: number;
   /**

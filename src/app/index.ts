@@ -44,6 +44,7 @@ import { buildHtmlTransformer, buildStaticResolver, normalizeStatic, type ViewsC
 import { getArgs, getHandlerNeeds, resolveArgs } from '../params';
 import { buildOpenApi, type OpenApiInfo } from '../openapi';
 import { connectLink, isPermanentRefusal, type Link } from '../mesh/link';
+import { tlsSocketCtor } from '../http/ws-adapter';
 import { Rooms } from '../rooms';
 import {
   TLS_REQUESTED,
@@ -1182,6 +1183,20 @@ function crossesNetworkInCleartext(url: string): boolean {
   return !(host === 'localhost' || host === '[::1]' || /^127(\.\d{1,3}){3}$/.test(host));
 }
 
+/** One teapot entry of `MeshConfig.teapots`. */
+type Teapot = NonNullable<MeshConfig['teapots']>[number];
+
+/**
+ * A teapot's `tls` must be usable as given (#102): on `wss://`, where it means something, and with a
+ * certificate and its key together, since either alone would just fail the handshake with a TLS error
+ * that names neither.
+ */
+function assertTeapotTls(url: string, tls: NonNullable<Teapot['tls']>): void {
+  if (!url.startsWith('wss://')) throw new Error(`mesh: ${url} has tls, which needs a wss:// url`);
+  if (Boolean(tls.cert) !== Boolean(tls.key))
+    throw new Error(`mesh: ${url} tls needs both cert and key, or neither (ca alone only trusts the teapot)`);
+}
+
 /**
  * Refuse a `ws://` teapot that is not on this machine, unless `allowInsecure` (#86).
  *
@@ -1192,7 +1207,9 @@ function crossesNetworkInCleartext(url: string): boolean {
  * opt in, and is still warned about it.
  */
 function assertTeapotTransport(mesh: MeshConfig | undefined, logger: Logger): void {
-  for (const { url } of mesh?.teapots ?? []) {
+  for (const { url, tls } of mesh?.teapots ?? []) {
+    if (tls) assertTeapotTls(url, tls);
+
     if (!crossesNetworkInCleartext(url)) continue;
 
     if (!mesh?.allowInsecure) {
@@ -1407,16 +1424,13 @@ function applyMembership(ctx: MembershipContext, url: string, routes: TeacupRemo
  * gives up for good removes them (D15). `holder.link` is filled in once the link exists, because
  * the callbacks need the link to rebuild its route proxies.
  */
-function connectTeapot(
-  ctx: MembershipContext,
-  teapot: { url: string; secret: string },
-  holder: { link?: Link },
-): Promise<Link> {
+function connectTeapot(ctx: MembershipContext, teapot: Teapot, holder: { link?: Link }): Promise<Link> {
   const { mesh, bus, logger } = ctx;
 
   return connectLink({
     url: teapot.url,
     secret: teapot.secret,
+    Ctor: teapot.tls ? tlsSocketCtor(teapot.tls) : undefined,
     timeoutMs: mesh.timeoutMs,
     heartbeatMs: mesh.heartbeatMs,
     reconnect: mesh.reconnect,
@@ -1524,7 +1538,7 @@ function lateBounds(mesh: MeshConfig): { initial: number; max: number } | undefi
  */
 function retryLateTeapot(
   ctx: MembershipContext,
-  teapot: { url: string; secret: string },
+  teapot: Teapot,
   bounds: { initial: number; max: number },
 ): { close: () => void } {
   const holder: { link?: Link } = {};
@@ -1804,7 +1818,7 @@ function nativeWsBytes(
   limits: RequestLimits | undefined,
   meshBounds: ReturnType<typeof controlBounds>,
 ): number {
-  const servesControl = mesh?.secret && (registry.exportedSteps.length || registry.exportedRoutes.length);
+  const servesControl = hasMeshSecret(mesh) && (registry.exportedSteps.length || registry.exportedRoutes.length);
   return servesControl ? meshBounds.authed.maxWsMessageBytes : wsMessageBytes(limits);
 }
 
@@ -1812,6 +1826,11 @@ function nativeWsBytes(
  * Builds the mesh control gateway that exposes this node's declared exports over the control channel.
  * Returns undefined when there is nothing to export; throws if exports are declared without a gating secret.
  */
+/** Whether the teapot side has something to gate its control channel with. */
+function hasMeshSecret(mesh: MeshConfig | undefined): mesh is MeshConfig {
+  return mesh?.secret !== undefined || mesh?.secrets !== undefined;
+}
+
 function buildMeshControl(
   mesh: MeshConfig | undefined,
   registry: Registry,
@@ -1826,11 +1845,13 @@ function buildMeshControl(
   const { exportedSteps, exportedRoutes, routePlans, runners } = registry;
   const hasExports = exportedSteps.length || exportedRoutes.length;
 
-  if (hasExports && !mesh?.secret) {
-    throw new Error('mesh: exports declared (export: true) but no mesh.secret configured to gate the control channel');
+  if (hasExports && !hasMeshSecret(mesh)) {
+    throw new Error(
+      'mesh: exports declared (export: true) but no mesh.secret or mesh.secrets configured to gate the control channel',
+    );
   }
 
-  if (!mesh?.secret || !hasExports) return undefined;
+  if (!hasMeshSecret(mesh) || !hasExports) return undefined;
   const cap = mesh.maxInflightPerPeer;
   if (cap !== undefined && !(Number.isInteger(cap) && cap > 0))
     throw new Error(`mesh.maxInflightPerPeer must be a positive integer, got ${String(cap)}`);
@@ -1915,6 +1936,7 @@ function buildMeshControl(
 
   return createMeshControl({
     secret: mesh.secret,
+    secrets: mesh.secrets,
     manifest,
     resolveScope,
     resolveRoute,

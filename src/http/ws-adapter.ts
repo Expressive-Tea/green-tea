@@ -185,6 +185,31 @@ export function loadWebSocketCtor(): SocketCtor {
 }
 
 /**
+ * A WebSocket client that presents `tls` (mTLS, #102): the `ws` peer on every runtime, because
+ * no platform global takes a client certificate the same way (Node's takes none at all). Deno and Bun
+ * run `ws` over their `node:tls`, checked on Deno 2.9 and Bun 1.4.
+ *
+ * Resolved when called, at boot, so a missing `ws` fails `createApp` rather than the first connect.
+ *
+ * @experimental Part of the mesh, which needs `createApp({ experimental: true })`.
+ */
+export function tlsSocketCtor(tls: object): SocketCtor {
+  let Ws: new (url: string, options: object) => EventfulSocket;
+
+  try {
+    Ws = nodeRequire<typeof Ws>('ws');
+  } catch {
+    throw new Error('mesh: a teapot with `tls` needs the optional "ws" peer dependency — run `npm i ws`');
+  }
+
+  return class extends Ws {
+    constructor(url: string) {
+      super(url, tls);
+    }
+  };
+}
+
+/**
  * Opens a client connection and wraps it as a neutral {@link WsSocket}. `opened` resolves once
  * the socket is live (the caller's cue to send its first frame) and rejects if it never opens.
  *

@@ -242,3 +242,64 @@ describe('createMeshControl', () => {
     expect(t.sent.filter((f: any) => f.type === 'rpc-res')).toEqual([]);
   });
 });
+
+describe('per-teacup identity and secret rotation (#101)', () => {
+  const manifest = buildManifest({ steps: ['config'], routes: [] });
+  const events: Array<[string, any]> = [];
+  const bus = { emit: (e: string, p: unknown) => events.push([e, p]) } as never;
+  const make = (secrets: Record<string, string | string[]>, secret?: string) =>
+    createMeshControl({
+      secret,
+      secrets,
+      manifest,
+      bus,
+      resolveScope: async () => {
+        throw new Error('boom');
+      },
+      resolveRoute: async () => ({ status: 200, headers: {}, body: '' }),
+    });
+  const hello = async (control: ReturnType<typeof make>, secret: string) => {
+    const t = fakeSocket();
+    void control.handle(t.socket);
+    await t.deliver({ type: 'hello', v: V, secret });
+    return t;
+  };
+
+  it('names the teacup whose secret matched, on connect, rpc:error and disconnect', async () => {
+    events.length = 0;
+    const t = await hello(make({ billing: 'b-secret', search: 's-secret' }), 's-secret');
+    expect(t.sent[0]).toMatchObject({ type: 'manifest' });
+    await t.deliver({ type: 'rpc-req', id: '1', kind: 'scope', name: 'config', ctx: {} });
+    t.socket.close();
+    await settle();
+    expect(events.map(([e, p]) => [e, p.scope])).toEqual([
+      ['mesh:connect', 'search'],
+      ['mesh:rpc:error', 'search'],
+      ['mesh:disconnect', 'search'],
+    ]);
+  });
+
+  it('accepts every secret in a list, so a secret rotates without downtime', async () => {
+    const control = make({ billing: ['old', 'new'] });
+    expect((await hello(control, 'old')).sent[0]).toMatchObject({ type: 'manifest' });
+    expect((await hello(control, 'new')).sent[0]).toMatchObject({ type: 'manifest' });
+    const wrong = await hello(control, 'neither');
+    expect(wrong.close).toHaveBeenCalledWith(1008);
+    expect(wrong.sent).toEqual([]);
+  });
+
+  it('leaves scope unset under a shared secret', async () => {
+    events.length = 0;
+    await hello(createMeshControl({ secret: 'good', manifest, bus, resolveScope: async () => 1, resolveRoute: async () => ({ status: 200, headers: {}, body: '' }) }), 'good');
+    expect(events[0]).toEqual(['mesh:connect', { name: 'teapot', scope: undefined }]);
+  });
+
+  it('refuses at build time what would make an identity ambiguous or a secret empty', () => {
+    expect(() => make({ a: 's' }, 'also')).toThrow(/not both/);
+    expect(() => make({ a: 'same', b: ['other', 'same'] })).toThrow(/'a' and 'b' share a secret/);
+    expect(() => make({ a: [] })).toThrow(/at least one secret/);
+    expect(() => make({ a: '' })).toThrow(/non-empty string/);
+    expect(() => make({})).toThrow(/no teacup/);
+    expect(() => make({ a: ['k', 'k'] })).not.toThrow(); // a repeat within one teacup is harmless
+  });
+});
