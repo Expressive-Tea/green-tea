@@ -36,7 +36,7 @@ async function teapot() {
     experimental: true,
     logger: quiet,
     // `TlsOptions` does not declare requestCert/rejectUnauthorized; listen() passes them to node:https as
-    // given. Typing them is an open question for the owner (it is a stable type, D19).
+    // given. Typed after stable: adding them now would reopen the API freeze (owner, 2026-12-07).
     tls: {
       key: pem('server.key'),
       cert: pem('server.crt'),

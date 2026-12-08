@@ -154,6 +154,8 @@ export interface MeshConfig {
    * from the certificate (Bun exposes none), so identity stays `mesh.secrets`. The teapot side is
    * `createApp({ tls: { key, cert, ca, requestCert: true, rejectUnauthorized: true } })` served with
    * `app.listen()`, on Node, Deno and Bun alike. `serveDeno` cannot require a client certificate.
+   * `TlsOptions` is frozen until stable and does not declare `requestCert` or `rejectUnauthorized`;
+   * `listen()` passes them to `node:https` as given, so write the object `as TlsOptions` for now.
    * The client goes through the `ws` peer dependency, on every runtime, so it must be installed.
    */
   teapots?: Array<{

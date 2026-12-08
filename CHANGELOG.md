@@ -16,7 +16,9 @@ npm treats versions as semver and semver forbids leading zeros.
   served with `app.listen()`, which requires and verifies the certificate on Node, Deno and Bun
   alike; a teacup with no certificate or one the CA did not sign never reaches the handshake.
   `serveDeno` cannot do this (`Deno.serve` has no client-certificate option), so a Deno teapot
-  uses `listen()`. mTLS decides which teacups may connect, not who they are: Bun exposes no peer
+  uses `listen()`. `TlsOptions` does not declare `requestCert` or `rejectUnauthorized`, and the
+  API freeze keeps it that way until stable, so pass them `as TlsOptions` for now; `listen()`
+  hands them to `node:https` as given. mTLS decides which teacups may connect, not who they are: Bun exposes no peer
   certificate, so identity stays `mesh.secrets` on every runtime. The client goes through the
   `ws` peer dependency on all three runtimes (no platform WebSocket takes a client certificate the
   same way), so a teapot with `tls` fails `createApp` without it, as does `tls` on a `ws://`
