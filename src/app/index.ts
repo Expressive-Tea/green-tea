@@ -1804,7 +1804,7 @@ function nativeWsBytes(
   limits: RequestLimits | undefined,
   meshBounds: ReturnType<typeof controlBounds>,
 ): number {
-  const servesControl = mesh?.secret && (registry.exportedSteps.length || registry.exportedRoutes.length);
+  const servesControl = hasMeshSecret(mesh) && (registry.exportedSteps.length || registry.exportedRoutes.length);
   return servesControl ? meshBounds.authed.maxWsMessageBytes : wsMessageBytes(limits);
 }
 
@@ -1812,6 +1812,11 @@ function nativeWsBytes(
  * Builds the mesh control gateway that exposes this node's declared exports over the control channel.
  * Returns undefined when there is nothing to export; throws if exports are declared without a gating secret.
  */
+/** Whether the teapot side has something to gate its control channel with. */
+function hasMeshSecret(mesh: MeshConfig | undefined): mesh is MeshConfig {
+  return mesh?.secret !== undefined || mesh?.secrets !== undefined;
+}
+
 function buildMeshControl(
   mesh: MeshConfig | undefined,
   registry: Registry,
@@ -1826,11 +1831,13 @@ function buildMeshControl(
   const { exportedSteps, exportedRoutes, routePlans, runners } = registry;
   const hasExports = exportedSteps.length || exportedRoutes.length;
 
-  if (hasExports && !mesh?.secret) {
-    throw new Error('mesh: exports declared (export: true) but no mesh.secret configured to gate the control channel');
+  if (hasExports && !hasMeshSecret(mesh)) {
+    throw new Error(
+      'mesh: exports declared (export: true) but no mesh.secret or mesh.secrets configured to gate the control channel',
+    );
   }
 
-  if (!mesh?.secret || !hasExports) return undefined;
+  if (!hasMeshSecret(mesh) || !hasExports) return undefined;
   const cap = mesh.maxInflightPerPeer;
   if (cap !== undefined && !(Number.isInteger(cap) && cap > 0))
     throw new Error(`mesh.maxInflightPerPeer must be a positive integer, got ${String(cap)}`);
@@ -1915,6 +1922,7 @@ function buildMeshControl(
 
   return createMeshControl({
     secret: mesh.secret,
+    secrets: mesh.secrets,
     manifest,
     resolveScope,
     resolveRoute,

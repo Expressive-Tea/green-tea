@@ -132,7 +132,18 @@ export interface RoutePlan {
  * API freeze, so it may change in any release.
  */
 export interface MeshConfig {
+  /** Teapot side: the one secret every teacup shares. Such a teacup has no identity; see `secrets`. */
   secret?: string;
+  /**
+   * Teapot side, instead of `secret`: one secret per teacup, keyed by its id (#101). The teacup sends
+   * its secret as before, and the teapot knows who it is from which one matched: the id is `scope` on
+   * the teapot's `mesh:connect`, `mesh:disconnect` and `mesh:rpc:error`.
+   *
+   * An array accepts every secret in it, which is how a secret rotates without downtime: add the
+   * new one, move the teacup over, then drop the old one. Two teacups may not share a secret, and an
+   * empty secret or list fails the boot.
+   */
+  secrets?: Record<string, string | string[]>;
   teapots?: Array<{ url: string; secret: string }>;
   /** How long an RPC may wait for its teapot before failing with 504 (default: 30s). */
   timeoutMs?: number;

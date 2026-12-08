@@ -93,6 +93,26 @@ describe('mesh skeleton integration', () => {
     tServer.close(); cServer.close();
   });
 
+  it('authenticates per-teacup secrets through createApp and names the teacup (#101)', async () => {
+    const teapot = createApp({
+      modules: [TeapotModule],
+      experimental: true,
+      mesh: { secrets: { web: ['old', SECRET], jobs: 'jobs-secret' } },
+    });
+    const seen: unknown[] = [];
+    teapot.bus.on('mesh:connect', (e) => seen.push(e.scope));
+    const tServer = await teapot.listen(0);
+    const url = `ws://127.0.0.1:${(tServer.address() as any).port}/__mesh__/control`;
+
+    const teacup = createApp({ modules: [TeacupModule], experimental: true, mesh: { teapots: [{ url, secret: SECRET }] } });
+    const cServer = await teacup.listen(0);
+    const res = await fetch(`http://127.0.0.1:${(cServer.address() as any).port}/api/local/who`, { headers: { 'x-token': 'abc' } });
+    expect(await res.json()).toEqual({ config: { region: 'mx' }, auth: { token: 'abc' } });
+    expect(seen).toEqual(['web']);
+
+    tServer.close(); cServer.close();
+  });
+
   it('re-runs the RPC on every request rather than caching a boot value', async () => {
     // A dedicated single-step teapot/teacup pair, not the shared TeapotModule above: exporting
     // two scopes (config + auth) makes resolveScope re-run the whole step graph per scope RPC,

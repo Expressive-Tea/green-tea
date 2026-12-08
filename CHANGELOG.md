@@ -10,6 +10,16 @@ npm treats versions as semver and semver forbids leading zeros.
 
 ### Added
 
+- **Mesh: per-teacup identity and secret rotation with `MeshConfig.secrets`** (#101). A teapot can
+  give each teacup its own secret, keyed by an id: `secrets: { web: 's1', jobs: ['old', 'new'] }`.
+  The teacup sends its secret as before, and the teapot knows who it is from which secret matched,
+  so the `hello` frame and protocol v1 are unchanged and existing teacups need no change. The id is
+  `scope` on the teapot's `mesh:connect`, `mesh:disconnect` and `mesh:rpc:error` (unset under
+  the shared `secret`). An array accepts every secret in it, which rotates a secret without
+  downtime. Setting both `secret` and `secrets`, two teacups sharing a secret, or an empty secret
+  or list fails the boot. Every configured secret is compared on each handshake, with no early
+  exit. Mesh is `@experimental`.
+
 - **Mesh: `MeshConfig.maxInflightPerPeer` caps one teacup's concurrent RPCs on a teapot** (#98,
   default 256). Over the cap a call is refused before any work starts: the teapot answers 503 and
   emits `mesh:rpc:error` with `status: 503`, and the teacup's client gets `503` with
