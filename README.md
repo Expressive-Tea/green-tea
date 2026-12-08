@@ -355,7 +355,7 @@ consumer would have received.
 - ✅ **request I/O** — JSON / urlencoded / multipart uploads, size limits, graceful shutdown, Standard Schema validation.
 - ✅ **streams** — SSE / ndjson / WebSocket duplex over a multicast `AsyncIterable` channel, with backpressure and cleanup.
 - ✅ **graph introspection** — `explain` / `graph` / `toMermaid` / `GET /__graph__`.
-- ✅ **mesh (walking skeleton)** — `teapot`/`teacup` distributed DI over a secret-gated WS control channel; `mesh.secrets` gives each teacup its own secret, and so an identity, with rotation. A BEAM/OTP-style cluster, *not* microservices.
+- ✅ **mesh (walking skeleton)** — `teapot`/`teacup` distributed DI over a secret-gated WS control channel; `mesh.secrets` gives each teacup its own secret, and so an identity, with rotation; `teapots[].tls` adds mutual TLS on Node, Deno and Bun. A BEAM/OTP-style cluster, *not* microservices.
 - ✅ **runs everywhere** — Node, Deno, Bun, and Cloudflare Workers over web-standard `Request`/`Response`, with identical WebSocket behaviour on all four. Every CI run exercises all four; the Deno, Bun, and workerd suites gate a merge exactly as the Node one does.
 - ✅ **HTML** — `@Html` (string / file / template), a built-in template engine with a bring-your-own `viewEngine` hook, and `static` serving.
 - ✅ **router completeness for beta** — safe constrained params, deterministic precedence, explicit/automatic HEAD and OPTIONS, strict path validation, and ambiguity checks across local and mesh routes.

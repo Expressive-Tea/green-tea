@@ -144,7 +144,27 @@ export interface MeshConfig {
    * empty secret or list fails the boot.
    */
   secrets?: Record<string, string | string[]>;
-  teapots?: Array<{ url: string; secret: string }>;
+  /**
+   * Teacup side: the teapots to connect to. `tls` is for a `wss://` teapot that requires a client
+   * certificate (mutual TLS, #102): `cert` and `key` are this teacup's, PEM, and `ca` the
+   * authority that signed the teapot's own certificate when the runtime would not trust it.
+   * `ca` alone trusts a private teapot without presenting a certificate.
+   *
+   * mTLS decides *which* teacups may open the connection; the teapot does not read an identity
+   * from the certificate (Bun exposes none), so identity stays `mesh.secrets`. The teapot side is
+   * `createApp({ tls: { key, cert, ca, requestCert: true, rejectUnauthorized: true } })` served with
+   * `app.listen()`, on Node, Deno and Bun alike. `serveDeno` cannot require a client certificate.
+   * The client goes through the `ws` peer dependency, on every runtime, so it must be installed.
+   */
+  teapots?: Array<{
+    url: string;
+    secret: string;
+    tls?: {
+      cert?: string | Uint8Array;
+      key?: string | Uint8Array;
+      ca?: string | Uint8Array | Array<string | Uint8Array>;
+    };
+  }>;
   /** How long an RPC may wait for its teapot before failing with 504 (default: 30s). */
   timeoutMs?: number;
   /**

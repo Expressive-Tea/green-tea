@@ -10,6 +10,19 @@ npm treats versions as semver and semver forbids leading zeros.
 
 ### Added
 
+- **Mesh: mutual TLS between teacup and teapot** (#102). A teapot entry takes `tls: { cert, key,
+  ca }`, and the teacup presents that client certificate on its `wss://` link. The teapot side is
+  the existing `createApp({ tls: { key, cert, ca, requestCert: true, rejectUnauthorized: true } })`
+  served with `app.listen()`, which requires and verifies the certificate on Node, Deno and Bun
+  alike; a teacup with no certificate or one the CA did not sign never reaches the handshake.
+  `serveDeno` cannot do this (`Deno.serve` has no client-certificate option), so a Deno teapot
+  uses `listen()`. mTLS decides which teacups may connect, not who they are: Bun exposes no peer
+  certificate, so identity stays `mesh.secrets` on every runtime. The client goes through the
+  `ws` peer dependency on all three runtimes (no platform WebSocket takes a client certificate the
+  same way), so a teapot with `tls` fails `createApp` without it, as does `tls` on a `ws://`
+  url or a `cert` without its `key`. `ca` alone trusts a private teapot without presenting a
+  certificate. Mesh is `@experimental`.
+
 - **Mesh: per-teacup identity and secret rotation with `MeshConfig.secrets`** (#101). A teapot can
   give each teacup its own secret, keyed by an id: `secrets: { web: 's1', jobs: ['old', 'new'] }`.
   The teacup sends its secret as before, and the teapot knows who it is from which secret matched,
