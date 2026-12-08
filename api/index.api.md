@@ -576,12 +576,16 @@ export interface MeshConfig {
         initialDelayMs?: number;
         maxDelayMs?: number;
     };
-    // (undocumented)
     secret?: string;
-    // (undocumented)
+    secrets?: Record<string, string | string[]>;
     teapots?: Array<{
         url: string;
         secret: string;
+        tls?: {
+            cert?: string | Uint8Array;
+            key?: string | Uint8Array;
+            ca?: string | Uint8Array | Array<string | Uint8Array>;
+        };
     }>;
     timeoutMs?: number;
 }
@@ -598,8 +602,8 @@ export interface MeshControlDeps {
     resolveRoute: (name: string, env: RequestEnvelope) => Promise<ResponseShape>;
     // (undocumented)
     resolveScope: (name: string, env: RequestEnvelope) => Promise<unknown>;
-    // (undocumented)
-    secret: string;
+    secret?: string;
+    secrets?: Record<string, string | string[]>;
 }
 
 // @public
