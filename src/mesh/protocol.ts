@@ -26,6 +26,9 @@
  * repo, so a teacup and a teapot are always on the same version. Each of those three has to hold
  * for the exception to; the first mesh release that drops `experimental` retires it, and a rename
  * after that earns a bump like any other.
+ *
+ * **The owner extended that exception on 2026-11-24.** While mesh is experimental, new
+ * frames enter v1 without a bump or negotiation. Teacup and teapot must run the same core version.
  */
 export const MESH_PROTOCOL_VERSION = 1;
 
@@ -63,6 +66,8 @@ export interface RequestEnvelope {
 export interface RouteEntry {
   method: string;
   pattern: string;
+  /** Omitted for buffered routes. */
+  transport?: 'sse' | 'ndjson' | 'negotiate';
 }
 
 /**
@@ -95,19 +100,44 @@ export type Frame =
   | { type: 'manifest'; v: number; steps: string[]; routes: RouteEntry[] }
   | { type: 'rpc-req'; id: string; kind: 'scope' | 'route'; name: string; ctx: RequestEnvelope }
   | { type: 'rpc-res'; id: string; ok: true; result: unknown }
+  | { type: 'rpc-res'; id: string; ok: true; stream: true }
   | { type: 'rpc-res'; id: string; ok: false; error: { message: string; status?: number } }
+  | { type: 'cancel'; id: string }
+  | { type: 'rpc-credit'; id: string }
+  | { type: 'rpc-chunk'; id: string; data?: unknown; sse?: { id?: string; event?: string; retry?: number } }
+  | { type: 'rpc-end'; id: string; error?: string }
   | { type: 'ping' }
   | { type: 'pong' };
 
 const isString = (value: unknown): value is string => typeof value === 'string';
 const isNumber = (value: unknown): boolean => typeof value === 'number';
 const isObject = (value: unknown): boolean => typeof value === 'object' && value !== null;
+
 /** A manifest route entry: both fields reach `compilePattern`, so both must really be strings. */
-const isRouteEntry = (value: unknown): boolean =>
-  isObject(value) && isString((value as RouteEntry).method) && isString((value as RouteEntry).pattern);
+function isRouteEntry(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  const { method, pattern, transport } = value as RouteEntry;
+  return (
+    isString(method) &&
+    isString(pattern) &&
+    (transport === undefined || transport === 'sse' || transport === 'ndjson' || transport === 'negotiate')
+  );
+}
 
 /** Rejects a frame whose fields don't match its `type` tag. `bad` always throws. */
 type ShapeCheck = (frame: Record<string, unknown>, bad: (why: string) => never) => void;
+
+const checkId: ShapeCheck = (frame, bad) => {
+  if (!isString(frame.id)) bad('id must be a string');
+};
+
+const isSseField = (value: unknown): boolean => value === undefined || (isString(value) && !/[\r\n\0]/.test(value));
+
+function isSseFields(value: unknown): boolean {
+  if (!isObject(value) || Array.isArray(value)) return false;
+  const { id, event, retry } = value as NonNullable<Extract<Frame, { type: 'rpc-chunk' }>['sse']>;
+  return isSseField(id) && isSseField(event) && (retry === undefined || Number.isInteger(retry));
+}
 
 /**
  * Field checks per frame type. `decode` is the mesh's trust boundary: past it, frames are fed
@@ -128,7 +158,8 @@ const SHAPE: Record<Frame['type'], ShapeCheck> = {
     // Checked for the same reason steps are: past `decode` a route entry goes straight to
     // `compilePattern`, where a non-string `pattern` dies as a boot `TypeError` about a peer's
     // frame — a failure that reads like a green-tea bug rather than a malformed manifest.
-    if (!(frame.routes as unknown[]).every(isRouteEntry)) bad('every route must have a string method and pattern');
+    if (!(frame.routes as unknown[]).every(isRouteEntry))
+      bad('every route must have a string method and pattern and a supported transport');
   },
   'rpc-req': (frame, bad) => {
     if (!isString(frame.id)) bad('id must be a string');
@@ -140,6 +171,18 @@ const SHAPE: Record<Frame['type'], ShapeCheck> = {
     if (!isString(frame.id)) bad('id must be a string');
     if (typeof frame.ok !== 'boolean') bad('ok must be a boolean');
     if (frame.ok === false && !isObject(frame.error)) bad('error must be an object when ok is false');
+    if (frame.stream !== undefined && (frame.stream !== true || frame.ok !== true))
+      bad('stream must mark a successful response');
+  },
+  cancel: checkId,
+  'rpc-credit': checkId,
+  'rpc-chunk': (frame, bad) => {
+    checkId(frame, bad);
+    if (frame.sse !== undefined && !isSseFields(frame.sse)) bad('invalid SSE fields');
+  },
+  'rpc-end': (frame, bad) => {
+    checkId(frame, bad);
+    if (frame.error !== undefined && !isString(frame.error)) bad('error must be a string');
   },
   ping: () => {
     /* the tag is the whole frame */

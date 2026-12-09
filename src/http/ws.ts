@@ -10,7 +10,8 @@ import {
   wsMessageBytes,
   HELLO_FRAME_BYTES,
   WS_HIGH_WATER_MARK,
-  type WsSocket,
+  MESH_SEND_READY,
+  type MeshDrainSocket,
   type WsRequest,
 } from './ws-core';
 import type { WsRouteDef, MeshControl, RequestLimits } from './types';
@@ -141,7 +142,7 @@ function nodeWsRequest(req: http.IncomingMessage): WsRequest {
  */
 export const WS_PING_MS = 30_000;
 
-export function nodeSocket(ws: any): WsSocket {
+export function nodeSocket(ws: any): MeshDrainSocket {
   const inbound = channel<unknown>({ buffer: Infinity }); // ponytail: bounded per frame by boundInbound (#107), never by drop-oldest
   const ac = new AbortController();
   // `drained` callers waiting for the send buffer to fall to the mark (#41). Released by a send
@@ -189,6 +190,7 @@ export function nodeSocket(ws: any): WsSocket {
       return ws.readyState === 1; // 1 = OPEN
     },
     send: (data) => ws.send(data, written),
+    [MESH_SEND_READY]: () => ws.readyState === 1 && ws.bufferedAmount <= WS_HIGH_WATER_MARK,
     drained: () => (backedUp() ? new Promise<void>((resolve) => waiters.push(resolve)) : Promise.resolve()),
     close: (code, reason) => {
       try {

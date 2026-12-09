@@ -6,6 +6,7 @@ import {
   WS_MAX_MESSAGE_BYTES,
   DEFAULT_MAX_WS_MESSAGE_BYTES,
   WS_HIGH_WATER_MARK,
+  MESH_SEND_READY,
   type WsSocket,
   type WsRequest,
 } from './http/ws-core';
@@ -98,7 +99,10 @@ function bunSocket(ws: BunServerWebSocket): WsSocket {
     }
   };
 
-  return Object.assign(neutralSocket(ws, inbound, ac), { drained });
+  return Object.assign(neutralSocket(ws, inbound, ac), {
+    [MESH_SEND_READY]: () => ws.readyState === 1 && (ws.getBufferedAmount?.() ?? 0) <= WS_HIGH_WATER_MARK,
+    drained,
+  });
 }
 
 /**

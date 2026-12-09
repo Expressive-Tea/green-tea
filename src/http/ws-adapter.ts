@@ -1,6 +1,6 @@
 import { channel, type Channel } from '../channel';
 import type { App } from '../app/types';
-import { WS_HIGH_WATER_MARK, type WsRequest, type WsSocket } from './ws-core';
+import { MESH_SEND_READY, WS_HIGH_WATER_MARK, type MeshDrainSocket, type WsRequest, type WsSocket } from './ws-core';
 import { nodeRequire } from '../node-require';
 
 /**
@@ -100,7 +100,7 @@ export function neutralSocket(
   host: Pick<EventfulSocket, 'readyState' | 'send' | 'close' | 'bufferedAmount'> & { terminate?(): void },
   inbound: Channel<unknown>,
   ac: AbortController,
-): WsSocket {
+): MeshDrainSocket {
   return {
     inbound,
     abort: ac.signal,
@@ -110,6 +110,7 @@ export function neutralSocket(
     send: (data) => {
       host.send(data);
     },
+    [MESH_SEND_READY]: () => host.readyState === OPEN && (host.bufferedAmount ?? 0) <= WS_HIGH_WATER_MARK,
     drained: () => pollDrained(host, ac.signal),
     close: (code, reason) => {
       try {

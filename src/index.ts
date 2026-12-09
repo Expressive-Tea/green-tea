@@ -114,4 +114,4 @@ export type { Link, ManifestPolicy, ReconnectOptions } from './mesh/link';
 export type { SocketCtor, EventfulSocket } from './http/ws-adapter';
 export type { RemoteScopeNode, RemoteRoute } from './mesh/teacup';
 export type { MeshControlDeps } from './mesh/teapot';
-export type { ResponseShape } from './pipeline';
+export type { ResponseShape, StreamResult } from './pipeline';

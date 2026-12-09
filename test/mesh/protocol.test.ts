@@ -12,11 +12,17 @@ describe('protocol codec', () => {
         type: 'manifest',
         v: V,
         steps: ['auth'],
-        routes: [{ method: 'GET', pattern: '/u/:id' }],
+        routes: [{ method: 'GET', pattern: '/u/:id', transport: 'sse' }],
       },
       { type: 'rpc-req', id: '1', kind: 'scope', name: 'auth', ctx: env },
       { type: 'rpc-res', id: '1', ok: true, result: { id: 'u1' } },
       { type: 'rpc-res', id: '2', ok: false, error: { message: 'no', status: 401 } },
+      { type: 'cancel', id: '2' },
+      { type: 'rpc-res', id: '3', ok: true, stream: true },
+      { type: 'rpc-credit', id: '3' },
+      { type: 'rpc-chunk', id: '3', data: { seq: 1 }, sse: { id: 'one', event: 'item', retry: 20 } },
+      { type: 'rpc-end', id: '3' },
+      { type: 'rpc-end', id: '4', error: 'Internal Server Error' },
     ];
     for (const f of frames) expect(decode(encode(f))).toEqual(f);
   });
@@ -101,6 +107,13 @@ describe('protocol field validation', () => {
     ['rpc-res without id', { type: 'rpc-res', ok: true, result: 1 }],
     ['rpc-res with non-boolean ok', { type: 'rpc-res', id: '1', ok: 'yes' }],
     ['rpc-res error without an error payload', { type: 'rpc-res', id: '1', ok: false }],
+    ['cancel without id', { type: 'cancel' }],
+    ['cancel with non-string id', { type: 'cancel', id: 1 }],
+    ['stream response marker with wrong type', { type: 'rpc-res', id: '1', ok: true, stream: {} }],
+    ['credit without id', { type: 'rpc-credit' }],
+    ['chunk with unsafe SSE fields', { type: 'rpc-chunk', id: '1', sse: { event: 'a\nb' } }],
+    ['end with non-string error', { type: 'rpc-end', id: '1', error: 42 }],
+    ['manifest with unsupported transport', { type: 'manifest', v: V, steps: [], routes: [{ method: 'GET', pattern: '/', transport: 'ws' }] }],
   ])('rejects %s', (_label, frame) => {
     expect(() => decode(JSON.stringify(frame))).toThrow(/malformed/i);
   });

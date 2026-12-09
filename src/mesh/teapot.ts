@@ -3,9 +3,10 @@
 // under node-compat on both; edge/workerd is out of scope (see the cross-runtime spec).
 import crypto from 'node:crypto';
 import type { Bus } from '../bus';
-import { HELLO_FRAME_BYTES, sendWhenDrained, widenInbound, type WsSocket } from '../http/ws-core';
-import type { ResponseShape } from '../pipeline';
+import { HELLO_FRAME_BYTES, sendWhenDrained, trySendFrame, widenInbound, type WsSocket } from '../http/ws-core';
+import { isStreamResult, type ResponseShape, type StreamResult } from '../pipeline';
 import { HttpError, isHttpError } from '../signals';
+import { MeshStreamWriter } from './stream';
 import {
   encode,
   decode,
@@ -74,7 +75,7 @@ export function controlFrameLimit(maxBodyBytes = DEFAULT_MAX_BODY_BYTES): number
 }
 
 /**
- * Assemble a {@link Manifest} from exported step tokens and buffered routes.
+ * Assemble a {@link Manifest} from exported step tokens and HTTP routes.
  *
  * @experimental Part of the mesh, which needs `createApp({ experimental: true })`: outside the
  * API freeze, so it may change in any release.
@@ -87,7 +88,33 @@ export function buildManifest(args: { steps: string[]; routes: RouteEntry[] }): 
 type SecretEntry = { id: string | undefined; secret: string };
 
 /** An authenticated control connection: who it is (#101) and its RPCs still running (#98). */
-type Peer = { inflight: number; id: string | undefined };
+type Peer = { calls: Map<string, PeerCall>; id: string | undefined };
+
+class PeerCall {
+  private controller?: AbortController;
+  reason?: HttpError;
+  stream?: MeshStreamWriter;
+
+  constructor(
+    readonly frame: RpcReqFrame,
+    readonly started: number,
+  ) {}
+
+  get signal(): AbortSignal {
+    if (!this.controller) {
+      this.controller = new AbortController();
+      if (this.reason) this.controller.abort(this.reason);
+    }
+
+    return this.controller.signal;
+  }
+
+  abort(reason: HttpError): void {
+    this.reason = reason;
+    this.controller?.abort(reason);
+    void this.stream?.cancel();
+  }
+}
 
 /**
  * Flatten `secret` / `secrets` into the list the handshake checks, refusing what would make an
@@ -151,8 +178,8 @@ export interface MeshControlDeps {
   /** One secret per teacup, keyed by its id; an array accepts each of its secrets (rotation, #101). */
   secrets?: Record<string, string | string[]>;
   manifest: Manifest;
-  resolveScope: (name: string, env: RequestEnvelope) => Promise<unknown>;
-  resolveRoute: (name: string, env: RequestEnvelope) => Promise<ResponseShape>;
+  resolveScope: (name: string, env: RequestEnvelope, signal: AbortSignal) => Promise<unknown>;
+  resolveRoute: (name: string, env: RequestEnvelope, signal: AbortSignal) => Promise<ResponseShape | StreamResult>;
   bus?: Bus;
   /**
    * The largest request body this teapot accepts, which sizes the control frames it parses
@@ -163,9 +190,17 @@ export interface MeshControlDeps {
   maxInflightPerPeer?: number;
 }
 
+// The app can seed a lazy context getter. The public control handler still passes a native signal.
+export type RpcAbort = { readonly signal: AbortSignal };
+
+type AppMeshControlDeps = Omit<MeshControlDeps, 'resolveScope' | 'resolveRoute'> & {
+  resolveScope: (name: string, env: RequestEnvelope, rpc: RpcAbort) => Promise<unknown>;
+  resolveRoute: (name: string, env: RequestEnvelope, rpc: RpcAbort) => Promise<ResponseShape | StreamResult>;
+};
+
 /**
- * Default cap on one peer's concurrent RPCs. A teacup that times out a call does not cancel it here
- * (that is the cancel frame's job), so without a cap a slow step lets one peer pile up unbounded work.
+ * Default cap on one peer's concurrent RPCs. A cancelled call holds its slot until the work
+ * settles, so a step that ignores its signal cannot bypass the cap.
  */
 const MAX_INFLIGHT_PER_PEER = 256;
 
@@ -185,7 +220,12 @@ function notExported(name: string): Error {
  * The version is checked *before* the secret: a skewed peer is not an auth failure, and telling it
  * "wrong secret" would send its operator hunting the wrong bug.
  */
-function handleHandshake(socket: WsSocket, frame: Frame, deps: MeshControlDeps, keys: SecretEntry[]): Peer | undefined {
+function handleHandshake(
+  socket: WsSocket,
+  frame: Frame,
+  deps: AppMeshControlDeps,
+  keys: SecretEntry[],
+): Peer | undefined {
   if (frame.type !== 'hello') {
     socket.close(1008);
 
@@ -222,22 +262,22 @@ function handleHandshake(socket: WsSocket, frame: Frame, deps: MeshControlDeps, 
   );
   deps.bus?.emit('mesh:connect', { name: 'teapot', scope: match.id });
 
-  return { inflight: 0, id: match.id };
+  return { calls: new Map(), id: match.id };
 }
 
 /** Resolve an authenticated rpc-req against the exported scopes/routes, enforcing export gating. */
 function resolveRpc(
-  frame: RpcReqFrame,
-  deps: MeshControlDeps,
+  call: PeerCall,
+  deps: AppMeshControlDeps,
   exportedScopes: Set<string>,
   exportedRoutes: Set<string>,
 ): Promise<unknown> {
-  const { kind, name, ctx } = frame;
+  const { kind, name, ctx } = call.frame;
 
   if (kind === 'scope') {
     if (!exportedScopes.has(name)) throw notExported(name);
 
-    return deps.resolveScope(name, ctx);
+    return deps.resolveScope(name, ctx, call);
   }
 
   // Method and pattern, both: the route is run for the method the peer sends, so gating on the
@@ -245,49 +285,94 @@ function resolveRpc(
   // on a remote GET as that GET (D16), so no HEAD mapping is needed here.
   if (!exportedRoutes.has(`${ctx?.method} ${name}`)) throw notExported(name);
 
-  return deps.resolveRoute(name, ctx);
+  return deps.resolveRoute(name, ctx, call);
 }
 
 /**
  * Sends one frame once the socket has room (#41): RPCs are served concurrently, so without the wait
  * a peer that stops reading grows the send buffer by one response per request it keeps sending.
  */
-function reply(socket: WsSocket, frame: Frame): Promise<void> {
-  return sendWhenDrained(socket, () => encode(frame));
+function reply(socket: WsSocket, frame: Frame, call?: PeerCall): Promise<void> {
+  return sendWhenDrained(socket, () => (call?.reason ? undefined : encode(frame)));
 }
 
-/** Serve one authenticated rpc-req: resolve it and frame the ok/error response back to the peer. */
+function emitRpcError(bus: Bus | undefined, call: PeerCall, scope: string | undefined, status: number, error: unknown) {
+  bus?.emit('mesh:rpc:error', {
+    name: call.frame.name,
+    scope,
+    error,
+    status,
+    durationMs: performance.now() - call.started,
+    requestId: call.frame.ctx?.correlation?.requestId,
+    traceId: call.frame.ctx?.correlation?.traceId,
+  });
+}
+
+function cancelRpc(call: PeerCall | undefined, deps: AppMeshControlDeps, peer: Peer, reason: string): void {
+  if (!call || call.reason) return;
+  const error = new HttpError(499, reason);
+  call.abort(error);
+  emitRpcError(deps.bus, call, peer.id, error.status, error);
+}
+
+async function serveStream(
+  socket: WsSocket,
+  source: AsyncIterable<unknown>,
+  call: PeerCall,
+  deps: Pick<MeshControlDeps, 'bus' | 'maxBodyBytes'>,
+  scope: string | undefined,
+): Promise<void> {
+  const {
+    frame: { id },
+    signal,
+  } = call;
+  const stream = new MeshStreamWriter(source);
+  call.stream = stream;
+  const maxFrameBytes = controlFrameLimit(deps.maxBodyBytes);
+
+  try {
+    if (signal.aborted || socket.abort.aborted) return;
+    await reply(socket, { type: 'rpc-res', id, ok: true, stream: true }, call);
+    await stream.pump(socket, id, signal, maxFrameBytes);
+    if (!signal.aborted) await reply(socket, { type: 'rpc-end', id }, call);
+  } catch (error) {
+    if (signal.aborted || socket.abort.aborted) return;
+    emitRpcError(deps.bus, call, scope, isHttpError(error) ? error.status : 500, error);
+    const message = isHttpError(error) ? error.message : 'Internal Server Error';
+    const end = encode({ type: 'rpc-end', id, error: message });
+    await sendWhenDrained(socket, () => {
+      if (signal.aborted) return undefined;
+      return Buffer.byteLength(end) <= maxFrameBytes
+        ? end
+        : encode({ type: 'rpc-end', id, error: 'Internal Server Error' });
+    });
+  } finally {
+    await stream.cancel();
+  }
+}
+
+/** Serve one authenticated rpc-req and retain its slot until the work settles. */
 async function handleRpc(
   socket: WsSocket,
   frame: RpcReqFrame,
-  deps: MeshControlDeps,
+  deps: AppMeshControlDeps,
   exportedScopes: Set<string>,
   exportedRoutes: Set<string>,
   peer: Peer,
 ): Promise<void> {
-  const started = performance.now();
-
-  try {
-    await serveRpc(socket, frame, deps, exportedScopes, exportedRoutes, started, peer.id);
-  } finally {
-    peer.inflight -= 1; // here rather than a `.finally()` per call: one promise less on the hot path
-  }
-}
-
-/** The body of {@link handleRpc}: resolve, check transportability, and frame the answer. */
-async function serveRpc(
-  socket: WsSocket,
-  frame: RpcReqFrame,
-  deps: MeshControlDeps,
-  exportedScopes: Set<string>,
-  exportedRoutes: Set<string>,
-  started: number,
-  teacup: string | undefined,
-): Promise<void> {
   const { id, name } = frame;
+  const call = new PeerCall(frame, performance.now());
+  peer.calls.set(id, call);
 
   try {
-    const result = await resolveRpc(frame, deps, exportedScopes, exportedRoutes);
+    const result = await resolveRpc(call, deps, exportedScopes, exportedRoutes);
+
+    if (frame.kind === 'route' && isStreamResult(result as ResponseShape | StreamResult)) {
+      await serveStream(socket, (result as StreamResult).stream, call, deps, peer.id);
+      return;
+    }
+
+    if (call.reason || socket.abort.aborted) return;
     // Checked here, on the side that still holds the real value. Past `encode` the evidence is
     // gone: JSON turns a pool into `{}`, which arrives looking alive and fails at the call site.
     const offender = untransportable(result);
@@ -303,40 +388,74 @@ async function serveRpc(
       );
     }
 
-    await reply(socket, { type: 'rpc-res', id, ok: true, result });
+    const response = { type: 'rpc-res', id, ok: true, result } as const;
+    if (!trySendFrame(socket, response, encode)) await reply(socket, response, call);
   } catch (err) {
-    const status = isHttpError(err) ? err.status : ((err as any)?.status ?? 500);
-    // The teacup renders this message to its client, so only text meant for a client crosses: an
-    // HttpError's, or a status below 500 (e.g. `not exported`). Anything else is an internal error
-    // whose message may hold a connection string or a host, and is masked exactly as a local
-    // `errorToResponse` masks it. The full error stays on this side, in the event below.
-    const message = isHttpError(err) || status < 500 ? (err as Error).message : 'Internal Server Error';
-
-    // `scope` names the calling teacup (#101), unset under a shared `secret`; the request's ids
-    // join it to the teacup's own `mesh:rpc:error` for the same call (#97).
-    deps.bus?.emit('mesh:rpc:error', {
-      name,
-      scope: teacup,
-      error: err,
-      status,
-      durationMs: performance.now() - started,
-      requestId: frame.ctx?.correlation?.requestId,
-      traceId: frame.ctx?.correlation?.traceId,
-    });
-    await reply(socket, { type: 'rpc-res', id, ok: false, error: { message, status } });
+    if (!call.reason && !socket.abort.aborted) await replyRpcError(socket, call, deps.bus, peer.id, err);
+  } finally {
+    peer.calls.delete(id); // one promise less on the hot path than a `.finally()` per call
   }
+}
+
+async function replyRpcError(
+  socket: WsSocket,
+  call: PeerCall,
+  bus: Bus | undefined,
+  scope: string | undefined,
+  err: unknown,
+) {
+  const status = isHttpError(err) ? err.status : ((err as { status?: number } | undefined)?.status ?? 500);
+  // The full error stays in the event, since internal error text may contain credentials.
+  const message = isHttpError(err) || status < 500 ? (err as Error).message : 'Internal Server Error';
+  emitRpcError(bus, call, scope, status, err);
+  await reply(socket, { type: 'rpc-res', id: call.frame.id, ok: false, error: { message, status } }, call);
+}
+
+function acceptRpc(
+  socket: WsSocket,
+  frame: RpcReqFrame,
+  deps: AppMeshControlDeps,
+  exportedScopes: Set<string>,
+  exportedRoutes: Set<string>,
+  peer: Peer,
+  maxInflight: number,
+): void {
+  if (peer.calls.has(frame.id)) return; // one owner for each in-flight id
+
+  if (peer.calls.size < maxInflight) {
+    void handleRpc(socket, frame, deps, exportedScopes, exportedRoutes, peer);
+    return;
+  }
+
+  // Refuse before any work starts. The teacup turns this 503 into a `retry-after`.
+  deps.bus?.emit('mesh:rpc:error', {
+    name: frame.name,
+    scope: peer.id,
+    status: 503,
+    error: new Error('mesh peer over maxInflightPerPeer'),
+  });
+  void reply(socket, {
+    type: 'rpc-res',
+    id: frame.id,
+    ok: false,
+    error: { message: `mesh: too many concurrent calls from this peer (max ${maxInflight})`, status: 503 },
+  });
+}
+
+function cancelPeer(peer: Peer, deps: AppMeshControlDeps): void {
+  for (const call of peer.calls.values()) cancelRpc(call, deps, peer, 'mesh peer disconnected');
 }
 
 /** Drive one control connection to completion: handshake, then serve RPCs until the socket ends. */
 async function serveFrames(
   socket: WsSocket,
-  deps: MeshControlDeps,
+  deps: AppMeshControlDeps,
   exportedScopes: Set<string>,
   exportedRoutes: Set<string>,
   maxFrameChars: number,
   keys: SecretEntry[],
 ): Promise<void> {
-  // Set by the handshake: who the peer is, and its RPCs still running (#98; handleRpc decrements)
+  // Set by the handshake: who the peer is, and the calls still using its in-flight budget.
   let peer: Peer | undefined;
   const maxInflight = deps.maxInflightPerPeer ?? MAX_INFLIGHT_PER_PEER;
   // Armed before the loop, and cleared by the handshake. An unauthenticated peer that simply
@@ -377,36 +496,16 @@ async function serveFrames(
         continue;
       }
 
-      if (frame.type !== 'rpc-req') continue;
-
-      // deliberately not awaited: RPCs overlap, exactly as they did under the `ws.on('message')`
-      // listener. The id-keyed `pending` map on the peer exists to allow in-flight concurrency —
-      // awaiting here would silently serialize every mesh call.
-      // Over the cap the call is refused before any work starts; the teacup turns this 503 into a
-      // `retry-after` for its client. Per connection: a teacup with two links holds two budgets.
-      if (peer.inflight >= maxInflight) {
-        deps.bus?.emit('mesh:rpc:error', {
-          name: frame.name,
-          scope: peer.id,
-          status: 503,
-          error: new Error('mesh peer over maxInflightPerPeer'),
-        });
-        void reply(socket, {
-          type: 'rpc-res',
-          id: frame.id,
-          ok: false,
-          error: { message: `mesh: too many concurrent calls from this peer (max ${maxInflight})`, status: 503 },
-        });
-        continue;
-      }
-
-      peer.inflight += 1;
-      void handleRpc(socket, frame, deps, exportedScopes, exportedRoutes, peer);
+      // Deliberately not awaited: RPCs overlap on one connection.
+      if (frame.type === 'rpc-req') acceptRpc(socket, frame, deps, exportedScopes, exportedRoutes, peer, maxInflight);
+      else if (frame.type === 'cancel') cancelRpc(peer.calls.get(frame.id), deps, peer, 'mesh rpc cancelled by teacup');
+      else if (frame.type === 'rpc-credit') peer.calls.get(frame.id)?.stream?.grant();
     }
   } catch {
     /* socket failed; the disconnect emit below is the same signal a clean close gives */
   } finally {
     clearTimeout(handshakeTimer);
+    if (peer) cancelPeer(peer, deps);
     deps.bus?.emit('mesh:disconnect', { name: 'teapot', scope: peer?.id });
   }
 }
@@ -422,6 +521,14 @@ export function createMeshControl(deps: MeshControlDeps): {
   maxFrameBytes: number;
   handle: (socket: WsSocket) => Promise<void>;
 } {
+  return createAppMeshControl({
+    ...deps,
+    resolveScope: (name, env, rpc) => deps.resolveScope(name, env, rpc.signal),
+    resolveRoute: (name, env, rpc) => deps.resolveRoute(name, env, rpc.signal),
+  });
+}
+
+export function createAppMeshControl(deps: AppMeshControlDeps) {
   const exportedScopes = new Set(deps.manifest.steps);
   const exportedRoutes = new Set(deps.manifest.routes.map((route) => `${route.method} ${route.pattern}`));
   const maxFrameChars = controlFrameLimit(deps.maxBodyBytes);

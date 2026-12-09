@@ -15,6 +15,7 @@ import 'npm:reflect-metadata';
 import { assertEquals, assertStringIncludes } from 'jsr:@std/assert';
 import { createApp, Step, Route, Get, Module, needs } from '../../src/index.ts';
 import { serveDeno } from '../../src/deno.ts';
+import { checkNativeMeshStreams, meshStreamFixture } from '../fixtures/mesh-stream.ts';
 
 const SECRET = 's3cr3t';
 
@@ -57,6 +58,20 @@ async function serve(app: ReturnType<typeof createApp>) {
 }
 
 const controlUrl = (port: number) => `ws://127.0.0.1:${port}/__mesh__/control`;
+
+Deno.test('mesh on Deno: proxies SSE and NDJSON and cancels disconnected requests and streams', async () => {
+  const fixture = meshStreamFixture();
+  const t = await serve(fixture.teapot);
+  const teacup = fixture.teacup(t.port);
+  const c = await serve(teacup);
+  try {
+    await checkNativeMeshStreams(c.port, fixture);
+  } finally {
+    await teacup.close();
+    await c.server.shutdown();
+    await t.server.shutdown();
+  }
+});
 
 Deno.test('mesh on Deno: teacup resolves a Deno teapot through the graph', async () => {
   const teapot = createApp({ modules: [TeapotModule], experimental: true, mesh: { secret: SECRET } });

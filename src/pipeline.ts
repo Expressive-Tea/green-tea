@@ -23,7 +23,10 @@ export interface ResponseShape {
   headers: Record<string, string | string[]>;
   body: string;
 }
-/** A streaming response; the async iterable is written to the socket and bypasses the transformer. */
+/**
+ * A streaming response; the async iterable is written to the socket and bypasses the transformer.
+ * @experimental Public only through mesh resolvers and remote routes.
+ */
 export interface StreamResult {
   stream: AsyncIterable<unknown>;
 }

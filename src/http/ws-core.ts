@@ -39,31 +39,64 @@ export interface WsSocket {
  */
 export const WS_HIGH_WATER_MARK = 1_048_576;
 
-/** The tail of each socket's {@link sendWhenDrained} queue. */
+/** Private capability used by mesh sends before resorting to the drain queue. */
+export const MESH_SEND_READY: unique symbol = Symbol.for('green-tea.mesh-send-ready');
+export type MeshDrainSocket = WsSocket & { [MESH_SEND_READY]?: () => boolean };
+
 const sendQueues = new WeakMap<WsSocket, Promise<void>>();
+const sentImmediately = Promise.resolve();
+const ignoreSendError = () => {};
+
+function canSendNow(socket: MeshDrainSocket): boolean {
+  return !sendQueues.has(socket) && socket[MESH_SEND_READY]?.() === true;
+}
+
+/** Let a buffered sender skip the queue callback and the drain promise on a writable socket. */
+export function trySendFrame<T>(socket: MeshDrainSocket, frame: T, encode: (frame: T) => string): boolean {
+  if (!canSendNow(socket)) return false;
+  if (!socket.abort.aborted) socket.send(encode(frame));
+  return true;
+}
 
 /**
- * Sends on `socket` in call order, each frame only once {@link WsSocket.drained} lets it (#41).
- * For senders outside the outbound pump, such as concurrent mesh RPCs. Waiting one at a time is
- * the point: callers that each waited on their own would all be released by the same drain and
- * all send, putting one frame per caller over the mark. Queued, the buffer peaks at the mark plus
- * one frame, however many callers wait.
- *
- * `frame` runs at send time, so a caller that settled while queued (a timeout) returns
- * `undefined` and sends nothing. Nothing is sent once the socket has closed.
+ * Send in call order and wait for drain only while the socket is backed up (#41).
+ * The built-in adapters check the high-water mark before each send, so the buffer peaks at the
+ * mark plus one frame. Once anything is queued, later sends wait their turn even if the socket
+ * looks writable again.
  */
-export function sendWhenDrained(socket: WsSocket, frame: () => string | undefined): Promise<void> {
-  const sent = (sendQueues.get(socket) ?? Promise.resolve()).then(async () => {
+export function sendWhenDrained(socket: MeshDrainSocket, frame: () => string | undefined): Promise<void> {
+  if (canSendNow(socket)) return sendImmediately(socket, frame);
+
+  const sent = (sendQueues.get(socket) ?? sentImmediately).then(async () => {
     if (socket.drained) await socket.drained();
-    if (socket.abort.aborted) return;
-    const data = frame();
-    if (data !== undefined) socket.send(data);
+    sendFrame(socket, frame);
   });
-  sendQueues.set(
-    socket,
-    sent.catch(() => {}),
-  );
+
+  const clear = (): void => {
+    if (sendQueues.get(socket) === tail) sendQueues.delete(socket);
+  };
+
+  const tail = sent.then(clear, clear);
+  sendQueues.set(socket, tail);
   return sent;
+}
+
+/** Evaluate a queued frame at send time, when its RPC may already have settled. */
+function sendFrame(socket: WsSocket, frame: () => string | undefined): void {
+  if (socket.abort.aborted) return;
+  const data = frame();
+  if (data !== undefined) socket.send(data);
+}
+
+function sendImmediately(socket: WsSocket, frame: () => string | undefined): Promise<void> {
+  try {
+    sendFrame(socket, frame);
+    return sentImmediately;
+  } catch (error) {
+    const failed = Promise.reject(error);
+    void failed.catch(ignoreSendError);
+    return failed;
+  }
 }
 
 /** Default for `limits.maxWsMessageBytes`: 1 MiB. */

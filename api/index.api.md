@@ -384,11 +384,35 @@ export type Frame = {
 } | {
     type: 'rpc-res';
     id: string;
+    ok: true;
+    stream: true;
+} | {
+    type: 'rpc-res';
+    id: string;
     ok: false;
     error: {
         message: string;
         status?: number;
     };
+} | {
+    type: 'cancel';
+    id: string;
+} | {
+    type: 'rpc-credit';
+    id: string;
+} | {
+    type: 'rpc-chunk';
+    id: string;
+    data?: unknown;
+    sse?: {
+        id?: string;
+        event?: string;
+        retry?: number;
+    };
+} | {
+    type: 'rpc-end';
+    id: string;
+    error?: string;
 } | {
     type: 'ping';
 } | {
@@ -527,7 +551,7 @@ export interface Link {
     // (undocumented)
     manifest: Manifest;
     // (undocumented)
-    rpc(kind: 'scope' | 'route', name: string, ctx: RequestEnvelope): Promise<unknown>;
+    rpc(kind: 'scope' | 'route', name: string, ctx: RequestEnvelope, signal?: AbortSignal): Promise<unknown>;
 }
 
 // @public
@@ -599,9 +623,9 @@ export interface MeshControlDeps {
     maxBodyBytes?: number;
     maxInflightPerPeer?: number;
     // (undocumented)
-    resolveRoute: (name: string, env: RequestEnvelope) => Promise<ResponseShape>;
+    resolveRoute: (name: string, env: RequestEnvelope, signal: AbortSignal) => Promise<ResponseShape | StreamResult>;
     // (undocumented)
-    resolveScope: (name: string, env: RequestEnvelope) => Promise<unknown>;
+    resolveScope: (name: string, env: RequestEnvelope, signal: AbortSignal) => Promise<unknown>;
     secret?: string;
     secrets?: Record<string, string | string[]>;
 }
@@ -745,13 +769,9 @@ export class Redirect extends HttpError {
 }
 
 // @public
-export interface RemoteRoute {
+export interface RemoteRoute extends RouteEntry {
     // (undocumented)
-    handler: (req: RequestEnvelope) => Promise<ResponseShape>;
-    // (undocumented)
-    method: string;
-    // (undocumented)
-    pattern: string;
+    handler: (req: RequestEnvelope, signal?: AbortSignal) => Promise<ResponseShape | StreamResult>;
 }
 
 // @public
@@ -839,6 +859,7 @@ export interface RouteEntry {
     method: string;
     // (undocumented)
     pattern: string;
+    transport?: 'sse' | 'ndjson' | 'negotiate';
 }
 
 // @public
@@ -967,6 +988,12 @@ export interface StreamEncoder {
     headers: Record<string, string>;
     // (undocumented)
     ping?(): string;
+}
+
+// @public
+export interface StreamResult {
+    // (undocumented)
+    stream: AsyncIterable<unknown>;
 }
 
 // @public

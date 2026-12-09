@@ -29,9 +29,14 @@ export interface PeerSource {
 const registry = globalThis as { [KEY]?: WeakMap<Request, string | PeerSource> };
 const peers = (registry[KEY] ??= new WeakMap<Request, string | PeerSource>());
 
-/** Records the peer of `request`. An empty address — a unix socket has none — is not recorded. */
+/** Records the peer of `request`, including an empty address for Deno Unix sockets. */
 export function setPeer(request: Request, peer: string | PeerSource): void {
-  if (peer) peers.set(request, peer);
+  peers.set(request, peer);
+}
+
+/** Only serveDeno records an address. Other Fetch callers may pass a pre-aborted signal. */
+export function isDenoServerRequest(request: Request): boolean {
+  return typeof peers.get(request) === 'string';
 }
 
 /**

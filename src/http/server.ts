@@ -182,6 +182,7 @@ function createRequestHandler(cfg: HandlerConfig) {
           headers: req.headers,
           readBody,
           source: req,
+          response: res,
           secure,
           resolveIp: nodeIp,
         },
@@ -234,7 +235,10 @@ function writeOutcome(
   outcome: NeutralOutcome,
   ctx: { opts: HttpOptions | undefined; bus: Bus | undefined; correlation: Correlation },
 ): Promise<void> | undefined {
+  // A stream still goes through pipeStream when the client is gone: it is what returns the iterator
+  // and reports the close, so the handler's cleanup runs. Only a buffered write is pointless then.
   if (outcome.kind === 'stream') return pipeStream(res, outcome, ctx.bus, ctx.opts?.streams, ctx.correlation);
+  if (res.destroyed) return undefined;
 
   res.writeHead(outcome.status, outcome.headers);
   res.end(outcome.body);
