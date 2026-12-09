@@ -1,6 +1,7 @@
-import type { Link } from './link';
-import type { RequestEnvelope } from './protocol';
-import type { ResponseShape } from '../pipeline';
+import type { AppLink, Link, RequestAbort } from './link';
+import type { RequestEnvelope, RouteEntry } from './protocol';
+import type { ResponseShape, StreamResult } from '../pipeline';
+import { MESH_REQUEST_ABORT } from '../http/core';
 
 /**
  * Local proxy for a remote scope: runs the RPC and returns its token→value binding.
@@ -18,10 +19,8 @@ export interface RemoteScopeNode {
  * @experimental Part of the mesh, which needs `createApp({ experimental: true })`: outside the
  * API freeze, so it may change in any release.
  */
-export interface RemoteRoute {
-  method: string;
-  pattern: string;
-  handler: (req: RequestEnvelope) => Promise<ResponseShape>;
+export interface RemoteRoute extends RouteEntry {
+  handler: (req: RequestEnvelope, signal?: AbortSignal) => Promise<ResponseShape | StreamResult>;
 }
 
 /**
@@ -57,15 +56,38 @@ export function envelopeFrom(ctx: any): RequestEnvelope {
  * API freeze, so it may change in any release.
  */
 export function buildRemote(link: Link): { steps: RemoteScopeNode[]; routes: RemoteRoute[] } {
+  return bindRemote(link, (ctx): AbortSignal | undefined => ctx?.abort);
+}
+
+export type AppRemoteRoute = Omit<RemoteRoute, 'handler'> & {
+  handler: (req: RequestEnvelope, abort?: RequestAbort) => Promise<ResponseShape | StreamResult>;
+};
+
+export function buildAppRemote(link: AppLink): { steps: RemoteScopeNode[]; routes: AppRemoteRoute[] } {
+  return bindRemote(link, (ctx): RequestAbort | undefined => ctx?.abort ?? ctx?.req?.[MESH_REQUEST_ABORT]);
+}
+
+type RemoteContext = { abort?: AbortSignal; req?: { [MESH_REQUEST_ABORT]?: RequestAbort } };
+
+function bindRemote<Abort extends RequestAbort>(
+  link: Pick<Link, 'manifest'> & {
+    rpc(kind: 'scope' | 'route', name: string, ctx: RequestEnvelope, abort?: Abort): Promise<unknown>;
+  },
+  abortFor: (ctx: RemoteContext | undefined) => Abort | undefined,
+) {
   const steps: RemoteScopeNode[] = link.manifest.steps.map((token) => ({
     name: token,
-    run: async (ctx: any) => ({ [token]: await link.rpc('scope', token, envelopeFrom(ctx)) }),
+    run: async (ctx: RemoteContext | undefined) => ({
+      [token]: await link.rpc('scope', token, envelopeFrom(ctx), abortFor(ctx)),
+    }),
   }));
 
-  const routes: RemoteRoute[] = link.manifest.routes.map((route) => ({
+  const routes = link.manifest.routes.map((route) => ({
     method: route.method,
     pattern: route.pattern,
-    handler: async (req: RequestEnvelope) => (await link.rpc('route', route.pattern, req)) as ResponseShape,
+    ...(route.transport && { transport: route.transport }),
+    handler: async (req: RequestEnvelope, abort?: Abort) =>
+      (await link.rpc('route', route.pattern, req, abort)) as ResponseShape | StreamResult,
   }));
 
   return { steps, routes };

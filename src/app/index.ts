@@ -43,7 +43,7 @@ import {
 import { buildHtmlTransformer, buildStaticResolver, normalizeStatic, type ViewsContext } from '../views';
 import { getArgs, getHandlerNeeds, resolveArgs } from '../params';
 import { buildOpenApi, type OpenApiInfo } from '../openapi';
-import { connectLink, isPermanentRefusal, type Link } from '../mesh/link';
+import { connectAppLink, isPermanentRefusal, type AppLink as Link, type RequestAbort } from '../mesh/link';
 import { tlsSocketCtor } from '../http/ws-adapter';
 import { Rooms } from '../rooms';
 import {
@@ -60,11 +60,13 @@ import {
   type CorsOptions,
 } from '../security';
 import { HttpError } from '../signals';
-import { buildRemote, type RemoteRoute as TeacupRemoteRoute } from '../mesh/teacup';
+import { buildAppRemote, type AppRemoteRoute as TeacupRemoteRoute } from '../mesh/teacup';
+import { MESH_REQUEST_ABORT } from '../http/core';
 import {
   buildManifest,
   controlFrameLimit,
-  createMeshControl,
+  createAppMeshControl,
+  type RpcAbort,
   MESH_CONTROL_DISABLED_REASON,
   MESH_CONTROL_PATH,
 } from '../mesh/teapot';
@@ -711,8 +713,10 @@ function collectControllers(
       const declaration = `${ControllerClass.name}.${route.handlerName}`;
 
       if (route.export) {
-        if (route.transport !== 'buffer') throw new Error(`cannot export streaming route ${pattern}`);
-        registry.exportedRoutes.push({ method: route.method, pattern });
+        if (route.transport === 'ws') throw new Error(`cannot export WebSocket route ${pattern}`);
+        const entry: RouteEntry = { method: route.method, pattern };
+        if (route.transport !== 'buffer') entry.transport = route.transport;
+        registry.exportedRoutes.push(entry);
       }
 
       const transformer = resolveTransformer(ControllerClass, route, pattern, viewsCtx);
@@ -1330,24 +1334,26 @@ function remoteRouteDef(route: TeacupRemoteRoute): RouteDef {
   return markRemoteRoute({
     method: route.method,
     pattern: route.pattern,
-    transport: 'buffer',
+    transport: route.transport ?? 'buffer',
     // Built explicitly rather than cast from the handler argument. The cast put the whole
     // internal request on the wire — `ip` and `protocol` included — and sent fields the
     // protocol never declared, so a teapot could come to rely on something we never promised.
     handler: async (req) =>
-      route.handler({
-        // HEAD reaches a remote GET through the implicit-HEAD fallback, and the teapot looks
-        // its plan up by method, so a forwarded HEAD finds none and answers 404. Send it as the
-        // GET it resolved to; dispatch drops the body for HEAD. Fixed teacup-side (D16) so an
-        // unchanged, older teapot still answers it during a rolling deploy.
-        method: req.method === 'HEAD' && route.method === 'GET' ? 'GET' : req.method,
-        params: req.params,
-        query: req.query,
-        body: req.body,
-        headers: req.headers,
-        url: req.url,
-        correlation: { requestId: req.requestId, traceId: req.traceId },
-      }),
+      route.handler(
+        {
+          // HEAD reaches a remote GET through the implicit-HEAD fallback, and the teapot looks
+          // its plan up by method, so a forwarded HEAD finds none and answers 404. Send it as the
+          // GET it resolved to; dispatch drops the body for HEAD (D16).
+          method: req.method === 'HEAD' && route.method === 'GET' ? 'GET' : req.method,
+          params: req.params,
+          query: req.query,
+          body: req.body,
+          headers: req.headers,
+          url: req.url,
+          correlation: { requestId: req.requestId, traceId: req.traceId },
+        },
+        (req as { [MESH_REQUEST_ABORT]?: RequestAbort })[MESH_REQUEST_ABORT],
+      ),
   });
 }
 
@@ -1427,7 +1433,7 @@ function applyMembership(ctx: MembershipContext, url: string, routes: TeacupRemo
 function connectTeapot(ctx: MembershipContext, teapot: Teapot, holder: { link?: Link }): Promise<Link> {
   const { mesh, bus, logger } = ctx;
 
-  return connectLink({
+  return connectAppLink({
     url: teapot.url,
     secret: teapot.secret,
     Ctor: teapot.tls ? tlsSocketCtor(teapot.tls) : undefined,
@@ -1438,7 +1444,7 @@ function connectTeapot(ctx: MembershipContext, teapot: Teapot, holder: { link?: 
     logger,
     bus,
     onReconnect: () => {
-      if (holder.link) applyMembership(ctx, teapot.url, buildRemote(holder.link).routes);
+      if (holder.link) applyMembership(ctx, teapot.url, buildAppRemote(holder.link).routes);
     },
     onGone: () => {
       logger.warn(`mesh: teapot ${teapot.url} is gone for good — its routes are removed and now answer 404.`);
@@ -1557,7 +1563,7 @@ function retryLateTeapot(
       const link = await connectTeapot(ctx, teapot, holder);
       if (stopped) return link.close();
       holder.link = link;
-      const { steps, routes } = buildRemote(link);
+      const { steps, routes } = buildAppRemote(link);
       adoptLateSteps(ctx, teapot.url, steps);
       applyMembership(ctx, teapot.url, routes);
     } catch (error) {
@@ -1646,7 +1652,7 @@ async function spliceRemoteScopes(
       }
 
       holder.link = link;
-      const { steps, routes } = buildRemote(link);
+      const { steps, routes } = buildAppRemote(link);
       const origin = `mesh:${teapot.url}`;
 
       for (const step of steps) {
@@ -1831,6 +1837,33 @@ function hasMeshSecret(mesh: MeshConfig | undefined): mesh is MeshConfig {
   return mesh?.secret !== undefined || mesh?.secrets !== undefined;
 }
 
+const MESH_SCOPE_RPC = Symbol('mesh scope RPC');
+
+class MeshScopeSeed {
+  [key: string]: unknown;
+  private readonly [MESH_SCOPE_RPC]: RpcAbort;
+  params: RequestEnvelope['params'];
+  query: RequestEnvelope['query'];
+  body: unknown;
+  headers: RequestEnvelope['headers'];
+
+  constructor(
+    public req: RequestEnvelope,
+    rpc: RpcAbort,
+  ) {
+    this[MESH_SCOPE_RPC] = rpc;
+    this.params = req.params;
+    this.query = req.query;
+    this.body = req.body;
+    this.headers = req.headers;
+  }
+
+  // A prototype getter keeps ordinary scope calls from allocating a controller.
+  get abort(): AbortSignal {
+    return this[MESH_SCOPE_RPC].signal;
+  }
+}
+
 function buildMeshControl(
   mesh: MeshConfig | undefined,
   registry: Registry,
@@ -1876,9 +1909,8 @@ function buildMeshControl(
     }),
   );
 
-  const resolveScope = async (name: string, env: RequestEnvelope): Promise<unknown> => {
-    // context is intentionally `any`: providers and steps merge arbitrary keys into it
-    const seed: any = { req: env, params: env.params, query: env.query, body: env.body, headers: env.headers };
+  const resolveScope = async (name: string, env: RequestEnvelope, rpc: RpcAbort): Promise<unknown> => {
+    const seed = new MeshScopeSeed(env, rpc);
     // The teapot gates names before this runs, so an exported token always has a slice.
     const { providers, steps } = slices.get(name)!;
 
@@ -1897,7 +1929,7 @@ function buildMeshControl(
     return context[name];
   };
 
-  const resolveRoute = async (name: string, env: RequestEnvelope) => {
+  const resolveRoute = async (name: string, env: RequestEnvelope, rpc: RpcAbort) => {
     const plan = routePlans.find((candidate) => candidate.pattern === name && candidate.method === env.method);
 
     if (!plan) {
@@ -1907,7 +1939,7 @@ function buildMeshControl(
     }
 
     const provided = await providedSeed(plan);
-    const result = await runPipeline({
+    return runPipeline({
       steps: planSteps(plan),
       handler: plan.run,
       transformer: plan.transformer,
@@ -1922,19 +1954,21 @@ function buildMeshControl(
         method: plan.method,
         transport: plan.transport,
       },
-      seed: { ...provided, req: env, params: env.params, query: env.query, body: env.body, headers: env.headers },
+      seed: {
+        ...provided,
+        req: env,
+        params: env.params,
+        query: env.query,
+        body: env.body,
+        headers: env.headers,
+        get abort() {
+          return rpc.signal;
+        },
+      },
     });
-
-    if ('stream' in result) {
-      const error: any = new Error('cannot proxy a streaming route');
-      error.status = 500;
-      throw error;
-    }
-
-    return result;
   };
 
-  return createMeshControl({
+  return createAppMeshControl({
     secret: mesh.secret,
     secrets: mesh.secrets,
     manifest,

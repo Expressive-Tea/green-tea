@@ -10,6 +10,17 @@ npm treats versions as semver and semver forbids leading zeros.
 
 ### Added
 
+- **Mesh RPC cancellation** (#99). A timeout still returns 504. Timeouts and client disconnects
+  send `cancel`, and closing a control connection aborts that peer's outstanding RPCs. Exported
+  steps and routes get the signal through `ctx.abort` or `@abort()`. The teapot records a
+  `mesh:rpc:error` with status 499, and the call holds its in-flight slot until the work settles.
+  On Node, a client that has disconnected is noticed within 50 ms.
+
+- **Mesh streaming proxy spike** (#100). Exported SSE and NDJSON routes stream through the
+  teacup's local encoders on Node, Deno, and Bun. Each read grants one chunk of credit. A client
+  disconnect cancels the upstream iterator, and a lost teapot produces a terminal stream error.
+  Both changes use protocol v1 and require peers on the same core version.
+
 - **Mesh: mutual TLS between teacup and teapot** (#102). A teapot entry takes `tls: { cert, key,
   ca }`, and the teacup presents that client certificate on its `wss://` link. The teapot side is
   the existing `createApp({ tls: { key, cert, ca, requestCert: true, rejectUnauthorized: true } })`
@@ -38,9 +49,8 @@ npm treats versions as semver and semver forbids leading zeros.
 - **Mesh: `MeshConfig.maxInflightPerPeer` caps one teacup's concurrent RPCs on a teapot** (#98,
   default 256). Over the cap a call is refused before any work starts: the teapot answers 503 and
   emits `mesh:rpc:error` with `status: 503`, and the teacup's client gets `503` with
-  `retry-after: 1`. A teacup that times out a call does not cancel it on the teapot (the cancel
-  frame is #99), so without a cap a slow step let one peer pile up unbounded work. Counted per
-  connection until per-teacup identity lands. A cap that is not a positive integer fails the boot.
+  `retry-after: 1`. The cap applies per connection, including calls whose work is still running
+  after cancellation (#99). A cap that is not a positive integer fails the boot.
   Mesh is `@experimental`.
 
 - **Mesh: peer and RPC latency on `mesh:*` events** (#97). A new `mesh:rpc` event fires for each

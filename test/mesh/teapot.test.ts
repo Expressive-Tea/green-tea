@@ -1,8 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
-import { buildManifest, createMeshControl } from '../../src/mesh/teapot';
+import { buildManifest, createAppMeshControl, createMeshControl } from '../../src/mesh/teapot';
 import { encode, decode, MESH_PROTOCOL_VERSION } from '../../src/mesh/protocol';
 import { channel } from '../../src/channel';
-import type { WsSocket } from '../../src/http/ws-core';
+import { MESH_SEND_READY, sendWhenDrained, trySendFrame, type MeshDrainSocket, type WsSocket } from '../../src/http/ws-core';
 import { Unauthorized } from '../../src/signals';
 
 const V = MESH_PROTOCOL_VERSION;
@@ -49,6 +49,36 @@ describe('buildManifest', () => {
       routes: [{ method: 'GET', pattern: '/u/:id' }],
     });
   });
+});
+
+it('sends immediately on a writable control socket without overtaking a queued frame', async () => {
+  const { socket } = fakeSocket();
+  const send = vi.fn();
+  let writable = true;
+  let drain!: () => void;
+  const blocked = new Promise<void>((resolve) => { drain = resolve; });
+  const controlSocket: MeshDrainSocket = {
+    ...socket,
+    send,
+    drained: () => blocked,
+    [MESH_SEND_READY]: () => writable,
+  };
+
+  const identity = (frame: string) => frame;
+  expect(trySendFrame(controlSocket, 'first', identity)).toBe(true);
+  expect(send.mock.calls).toEqual([['first']]);
+
+  writable = false;
+  const second = sendWhenDrained(controlSocket, () => 'second');
+  writable = true;
+  expect(trySendFrame(controlSocket, 'third', identity)).toBe(false);
+  const third = sendWhenDrained(controlSocket, () => 'third');
+  expect(send.mock.calls).toEqual([['first']]);
+  drain();
+  await Promise.all([second, third]);
+  const fourth = sendWhenDrained(controlSocket, () => 'fourth');
+  expect(send.mock.calls).toEqual([['first'], ['second'], ['third'], ['fourth']]);
+  await fourth;
 });
 
 describe('createMeshControl', () => {
@@ -122,6 +152,104 @@ describe('createMeshControl', () => {
       ok: true,
       result: { resolved: 'config' },
     });
+  });
+
+  it('never replies to a cancelled RPC and frees its slot only after settlement', async () => {
+    const t = fakeSocket();
+    let finish!: (value: unknown) => void;
+    const held = new Promise((resolve) => { finish = resolve; });
+    const signals: AbortSignal[] = [];
+    const running = make({
+      maxInflightPerPeer: 1,
+      resolveScope: async (name, _env, signal) => {
+        signals.push(signal);
+        return name === 'config' ? held : 'ok';
+      },
+    }).handle(t.socket);
+    try {
+      await t.deliver({ type: 'hello', v: V, secret: 'good' });
+      await t.deliver({ type: 'rpc-req', id: 'held', kind: 'scope', name: 'config', ctx: {} });
+      await t.deliver({ type: 'cancel', id: 'held' });
+      expect(signals[0].aborted).toBe(true);
+      await t.deliver({ type: 'rpc-req', id: 'over', kind: 'scope', name: 'auth', ctx: {} });
+      expect(t.sent[1]).toMatchObject({ type: 'rpc-res', id: 'over', error: { status: 503 } });
+      expect(signals).toHaveLength(1);
+
+      finish('finished');
+      await settle();
+      await t.deliver({ type: 'rpc-req', id: 'next', kind: 'scope', name: 'auth', ctx: {} });
+      expect(t.sent[2]).toMatchObject({ type: 'rpc-res', id: 'next', ok: true });
+      expect(t.sent.some((frame) => frame.id === 'held')).toBe(false);
+    } finally {
+      finish(undefined);
+      t.close();
+      await running;
+    }
+  });
+
+  it('creates the signal only when read, including after its RPC has already been cancelled', async () => {
+    const t = fakeSocket();
+    let readLate!: () => void;
+    const resume = new Promise<void>((resolve) => { readLate = resolve; });
+    let lateSignal: AbortSignal | undefined;
+    const running = createAppMeshControl({
+      secret: 'good',
+      manifest,
+      resolveScope: async (name, _env, rpc) => {
+        if (name === 'auth') return 'fast';
+        await resume;
+        lateSignal = rpc.signal;
+        return 'late';
+      },
+      resolveRoute: async () => ({ status: 200, headers: {}, body: '' }),
+    }).handle(t.socket);
+    const constructed = vi.fn();
+    class TrackingController extends AbortController {
+      constructor() {
+        super();
+        constructed();
+      }
+    }
+    vi.stubGlobal('AbortController', TrackingController);
+    try {
+      await t.deliver({ type: 'hello', v: V, secret: 'good' });
+      await t.deliver({ type: 'rpc-req', id: 'fast', kind: 'scope', name: 'auth', ctx: {} });
+      await t.deliver({ type: 'rpc-req', id: 'late', kind: 'scope', name: 'config', ctx: {} });
+      await t.deliver({ type: 'cancel', id: 'late' });
+      expect(constructed).not.toHaveBeenCalled();
+
+      readLate();
+      await settle();
+      expect(constructed).toHaveBeenCalledTimes(1);
+      expect(lateSignal?.aborted).toBe(true);
+      expect(lateSignal?.reason).toMatchObject({ status: 499 });
+      expect(t.sent.slice(1)).toEqual([{ type: 'rpc-res', id: 'fast', ok: true, result: 'fast' }]);
+    } finally {
+      vi.unstubAllGlobals();
+      readLate();
+      t.close();
+      await running;
+    }
+  });
+
+  it('aborts all outstanding RPCs when their peer socket closes', async () => {
+    const t = fakeSocket();
+    const signals: AbortSignal[] = [];
+    const running = make({
+      resolveScope: async (_name, _env, signal) => {
+        signals.push(signal);
+        await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+      },
+    }).handle(t.socket);
+    await t.deliver({ type: 'hello', v: V, secret: 'good' });
+    for (const id of ['one', 'two']) await t.deliver({ type: 'rpc-req', id, kind: 'scope', name: 'auth', ctx: {} });
+    t.close();
+    await running;
+    expect(signals.map((signal) => signal.reason)).toEqual([
+      expect.objectContaining({ status: 499, message: 'mesh peer disconnected' }),
+      expect.objectContaining({ status: 499, message: 'mesh peer disconnected' }),
+    ]);
+    expect(t.sent.map((frame) => frame.type)).toEqual(['manifest']);
   });
 
   it('rejects an unexported scope', async () => {
@@ -208,7 +336,7 @@ describe('createMeshControl', () => {
     expect(ids).toEqual(['fast', 'slow']);
   });
 
-  it('holds rpc responses while the peer is backed up, and sends them once it drains (#41)', async () => {
+  it('holds rpc responses while the peer is backed up and drops cancelled responses (#41, #99)', async () => {
     const t = fakeSocket();
     let open: () => void = () => {};
     let gate: Promise<void> | undefined;
@@ -218,6 +346,8 @@ describe('createMeshControl', () => {
     gate = new Promise<void>((resolve) => (open = resolve));
     await t.deliver({ type: 'rpc-req', id: '1', kind: 'scope', name: 'config', ctx: {} });
     await t.deliver({ type: 'rpc-req', id: '2', kind: 'scope', name: 'secretsvc', ctx: {} });
+    await t.deliver({ type: 'rpc-req', id: '3', kind: 'scope', name: 'auth', ctx: {} });
+    await t.deliver({ type: 'cancel', id: '3' });
     expect(t.sent.filter((f: any) => f.type === 'rpc-res')).toEqual([]);
     open();
     await settle();

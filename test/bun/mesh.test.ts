@@ -10,6 +10,7 @@ import 'reflect-metadata';
 import { test, expect } from 'bun:test';
 import { createApp, Step, Route, Get, Module, needs } from '../../src/index.ts';
 import { serveBun } from '../../src/bun.ts';
+import { checkNativeMeshStreams, meshStreamFixture } from '../fixtures/mesh-stream.ts';
 
 const SECRET = 's3cr3t';
 
@@ -39,6 +40,20 @@ class LocalCtl {
 class TeacupModule {}
 
 const controlUrl = (port: number) => `ws://127.0.0.1:${port}/__mesh__/control`;
+
+test('mesh on Bun: proxies SSE and NDJSON and cancels disconnected requests and streams', async () => {
+  const fixture = meshStreamFixture();
+  const t = await serveBun(fixture.teapot, { port: 0 });
+  const teacup = fixture.teacup(t.port);
+  const c = await serveBun(teacup, { port: 0 });
+  try {
+    await checkNativeMeshStreams(c.port, fixture);
+  } finally {
+    await teacup.close();
+    c.stop(true);
+    t.stop(true);
+  }
+});
 
 test('mesh on Bun: teacup resolves a Bun teapot through the graph', async () => {
   const teapot = createApp({ modules: [TeapotModule], experimental: true, mesh: { secret: SECRET } });

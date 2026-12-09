@@ -92,9 +92,8 @@ export async function serveDeno(app: App, options?: DenoServeOptions): Promise<D
       return response;
     }
 
-    // The same object goes to `app.fetch`, which is what lets it find the peer again. A unix socket
-    // has no `hostname`, and records nothing.
-    setPeer(request, info.remoteAddr.hostname);
+    // A Unix socket has no hostname, but still identifies a native server request to mesh.
+    setPeer(request, info.remoteAddr.hostname ?? '');
     return app.fetch(request);
   });
 

@@ -12,6 +12,9 @@ import type { Encoding } from './compression';
 import type { RouteDef, HttpOptions, MatchedRoute } from './types';
 import type { StreamEncoder } from '../encoders';
 import type { Bus } from '../bus';
+import type { ServerResponse } from 'node:http';
+import { isDenoServerRequest } from './peer';
+import { DenoRequestAbort } from '../mesh/request-abort';
 
 /**
  * `randomUUID` from the web-standard global, which every supported runtime exposes without a flag:
@@ -40,6 +43,8 @@ export interface NeutralRequest {
   readBody: BodyReader;
   /** The runtime's own request object, passed back to {@link readBody} untouched and never inspected here. */
   source: unknown;
+  /** Node uses the response's lifetime for mesh cancellation, including after the upload ends. */
+  response?: ServerResponse;
   secure: boolean;
   /**
    * The client address, resolved only when something reads `ctx.ip`. A function of `source` rather
@@ -362,6 +367,9 @@ async function observedDispatch(
   return result;
 }
 
+/** Internal request lifetime, read only when forwarding a mesh call. */
+export const MESH_REQUEST_ABORT: unique symbol = Symbol('mesh request abort');
+
 /**
  * The request a route handler receives.
  *
@@ -379,6 +387,7 @@ class RouteRequest {
   requestId: string;
   traceId: string | undefined;
   private resolved: string | undefined = undefined;
+  private denoAbort?: DenoRequestAbort;
 
   constructor(
     private readonly req: NeutralRequest,
@@ -401,6 +410,15 @@ class RouteRequest {
 
   set ip(value: string) {
     this.resolved = value;
+  }
+
+  get [MESH_REQUEST_ABORT](): AbortSignal | ServerResponse | DenoRequestAbort | undefined {
+    const { response, source } = this.req;
+    if (response) return response;
+
+    const request = source as Request | undefined;
+    if (request && isDenoServerRequest(request)) return (this.denoAbort ??= new DenoRequestAbort(request));
+    return request?.signal;
   }
 
   /**
