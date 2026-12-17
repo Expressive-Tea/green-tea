@@ -107,21 +107,26 @@ export function meshStreamFixture(maxBodyBytes?: number) {
   };
 }
 
+/** `serveBun` opens every stream with one blank line, so Bun completes the response head (#127). */
+const opened = (body: string): string => body.replace(/^\n/, '');
+
 /** Exercise the native Request.signal and stream-cancel paths of a real Fetch adapter. */
 export async function checkNativeMeshStreams(port: number, fixture: ReturnType<typeof meshStreamFixture>) {
   const url = `http://127.0.0.1:${port}`;
   const events = await fetch(`${url}/sse`);
   assert.equal(events.headers.get('content-type'), 'text/event-stream');
-  assert.equal(await events.text(), 'retry: 123\nevent: item\nid: one\ndata: {"seq":1}\n\ndata: {"seq":2}\n\n');
+  assert.equal(opened(await events.text()), 'retry: 123\nevent: item\nid: one\ndata: {"seq":1}\n\ndata: {"seq":2}\n\n');
   const json = await fetch(`${url}/ndjson`);
   assert.equal(json.headers.get('content-type'), 'application/x-ndjson');
-  assert.equal(await json.text(), '{"seq":1}\n{"seq":2}\n');
+  assert.equal(opened(await json.text()), '{"seq":1}\n{"seq":2}\n');
 
   const client = new AbortController();
   const idle = await fetch(`${url}/idle`, { signal: client.signal });
   const reader = idle.body!.getReader();
   try {
-    assert.equal(new TextDecoder().decode((await reader.read()).value), '{"ready":true}\n');
+    let first = '';
+    while (!opened(first)) first += new TextDecoder().decode((await reader.read()).value);
+    assert.equal(opened(first), '{"ready":true}\n');
     const remote = await fixture.readingStream;
     client.abort();
     await fixture.stoppedStream;

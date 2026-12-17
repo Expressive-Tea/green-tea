@@ -44,10 +44,14 @@ export function isDenoServerRequest(request: Request): boolean {
  * for `idleTimeout` (default 10 s), shorter than the SSE keep-alive ping, so a quiet stream was
  * dropped (#71). Called from the stream branch only: doing it in `serveBun` meant a `.then`, a header
  * read and a regex on every response, which measured 2–4% on Bun's buffered routes.
+ *
+ * Returns whether `serveBun` is serving the request, which the stream branch also needs (#127).
  */
-export function keepStreamOpen(request: Request): void {
+export function keepStreamOpen(request: Request): boolean {
   const peer = peers.get(request);
-  if (typeof peer === 'object') peer.timeout?.(request, 0);
+  if (typeof peer !== 'object') return false;
+  peer.timeout?.(request, 0);
+  return true;
 }
 
 /** The peer an adapter recorded for `request`, or `''` when none did. */

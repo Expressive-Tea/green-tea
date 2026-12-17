@@ -98,7 +98,8 @@ async function ndjson(port: number): Promise<void> {
   for (const ce of ['gzip', 'br']) {
     const r = await get(port, '/c/ndjson', { 'accept-encoding': ce });
     check(r.headers['content-encoding'] === ce, `T14 ${ce}: not encoded`);
-    check(decode(r.bytes, ce) === '{"n":0}\n{"n":1}\n{"n":2}\n', `T14 ${ce}: lines differ`);
+    // `serveBun` opens every stream with one blank line, so Bun completes the response head (#127).
+    check(decode(r.bytes, ce).replace(/^\n/, '') === '{"n":0}\n{"n":1}\n{"n":2}\n', `T14 ${ce}: lines differ`);
   }
 }
 

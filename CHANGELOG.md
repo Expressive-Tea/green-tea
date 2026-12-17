@@ -79,6 +79,14 @@ npm treats versions as semver and semver forbids leading zeros.
   does not depend on which teapot answers first. A refusal (wrong secret) still fails the boot at
   once, without waiting for an absent teapot's budget. Mesh is `@experimental`; no API change.
 
+### Fixed
+
+- **Bun: an idle stream no longer holds back its response head** (#127). `serveBun` sent part of
+  the head of an SSE or NDJSON response and kept the rest until the first event, so `fetch` and
+  `EventSource` saw nothing on a feed waiting for its first event. Bun completes the head only once
+  the body has bytes, so on `serveBun` every stream now opens with one blank line, a no-op in both
+  framings. Node, Deno and the edge send the same bytes as before.
+
 ## [26.11.0-rc.2] - 2026-11-23
 
 ### Added
