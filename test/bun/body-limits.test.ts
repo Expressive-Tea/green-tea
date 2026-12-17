@@ -67,7 +67,7 @@ test('T5 app.fetch: exactly the limit is accepted, one byte over is refused', as
 });
 
 test('T11 serveBun: the same statuses over a real socket', async () => {
-  const server = await serveBun(createApp({ modules: [M] }), { port: 0 });
+  const server = await serveBun(createApp({ modules: [M] }), { port: 0, hostname: '127.0.0.1' });
   const base = `http://127.0.0.1:${server.port}`;
   // A fresh connection per request. Bun's *client* reuses a kept-alive socket after a response that
   // arrived before the server read the request body, and its next request on that socket comes back

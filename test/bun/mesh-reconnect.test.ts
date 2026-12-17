@@ -40,7 +40,7 @@ class TeacupModule {}
 
 /** A port nobody is on, so the teapot can be killed and brought back at the same address. */
 function freePort(): number {
-  const probe = Bun.serve({ port: 0, fetch: () => new Response('') });
+  const probe = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response('') });
   const { port } = probe;
   probe.stop(true);
 
@@ -50,7 +50,7 @@ function freePort(): number {
 /** Boot a teapot on a fixed port; the handle kills it and leaves the port free again. */
 async function startTeapot(port: number) {
   const app = createApp({ modules: [TeapotModule], experimental: true, mesh: { secret: SECRET } });
-  const server = await serveBun(app, { port });
+  const server = await serveBun(app, { port, hostname: '127.0.0.1' });
 
   return {
     stop: async () => {
@@ -115,7 +115,7 @@ class BareTeacupModule {}
 
 async function startPingTeapot(port: number) {
   const app = createApp({ modules: [PingTeapotModule], experimental: true, mesh: { secret: SECRET } });
-  const server = await serveBun(app, { port });
+  const server = await serveBun(app, { port, hostname: '127.0.0.1' });
 
   return {
     stop: async () => {

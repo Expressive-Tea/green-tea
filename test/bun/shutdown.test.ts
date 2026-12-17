@@ -25,7 +25,7 @@ class Ctl {
 class M {}
 
 test('serveBun close({ timeoutMs }) gives up on a stuck handler and resolves', async () => {
-  const server = await serveBun(createApp({ modules: [M] }), { port: 0 });
+  const server = await serveBun(createApp({ modules: [M] }), { port: 0, hostname: '127.0.0.1' });
 
   fetch(`http://127.0.0.1:${server.port}/hang`).catch(() => {});
   await Bun.sleep(50); // let the request actually reach the handler
@@ -40,7 +40,7 @@ test('serveBun close({ timeoutMs }) gives up on a stuck handler and resolves', a
 });
 
 test('serveBun close() drains an in-flight request rather than cutting it', async () => {
-  const server = await serveBun(createApp({ modules: [M] }), { port: 0 });
+  const server = await serveBun(createApp({ modules: [M] }), { port: 0, hostname: '127.0.0.1' });
 
   const inFlight = fetch(`http://127.0.0.1:${server.port}/slow`).then((r) => r.json());
   await Bun.sleep(50); // the request must be *in* the handler before we close, or it never got in
@@ -65,7 +65,7 @@ test('serveBun close() runs registered teardown', async () => {
       }),
     }],
   });
-  const server = await serveBun(app, { port: 0 });
+  const server = await serveBun(app, { port: 0, hostname: '127.0.0.1' });
 
   await server.close({ timeoutMs: 2000 });
 
@@ -95,14 +95,14 @@ class KeyModule {}
 test('serveBun rejects when a provider fails, instead of binding a port that 500s', async () => {
   const app = createApp({ modules: [KeyModule] });
 
-  await expect(serveBun(app, { port: 0 })).rejects.toThrow(/no such key file/);
+  await expect(serveBun(app, { port: 0, hostname: '127.0.0.1' })).rejects.toThrow(/no such key file/);
 });
 
 // CARD-17 T5 (D14): close() marks the app draining before the server stops, and the drain window
 // keeps the listener open long enough for a probe to read the 503.
 test('serveBun close() with health.drainDelayMs: /__ready__ 503 draining, in-flight request 200', async () => {
   const app = createApp({ modules: [M], health: { drainDelayMs: 300 } });
-  const server = await serveBun(app, { port: 0 });
+  const server = await serveBun(app, { port: 0, hostname: '127.0.0.1' });
   const base = `http://127.0.0.1:${server.port}`;
 
   expect((await fetch(`${base}/__ready__`)).status).toBe(200);

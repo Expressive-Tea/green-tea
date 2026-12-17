@@ -44,9 +44,9 @@ const controlUrl = (port: number) => `ws://127.0.0.1:${port}/__mesh__/control`;
 
 test('mesh on Bun: proxies SSE and NDJSON and cancels disconnected requests and streams', async () => {
   const fixture = meshStreamFixture();
-  const t = await serveBun(fixture.teapot, { port: 0 });
+  const t = await serveBun(fixture.teapot, { port: 0, hostname: '127.0.0.1' });
   const teacup = fixture.teacup(t.port);
-  const c = await serveBun(teacup, { port: 0 });
+  const c = await serveBun(teacup, { port: 0, hostname: '127.0.0.1' });
   try {
     await checkNativeMeshStreams(c.port, fixture);
   } finally {
@@ -58,14 +58,14 @@ test('mesh on Bun: proxies SSE and NDJSON and cancels disconnected requests and 
 
 test('mesh on Bun: teacup resolves a Bun teapot through the graph', async () => {
   const teapot = createApp({ modules: [TeapotModule], experimental: true, mesh: { secret: SECRET } });
-  const tServer = await serveBun(teapot, { port: 0 });
+  const tServer = await serveBun(teapot, { port: 0, hostname: '127.0.0.1' });
 
   const teacup = createApp({
     modules: [TeacupModule],
     experimental: true,
     mesh: { teapots: [{ url: controlUrl(tServer.port), secret: SECRET }] },
   });
-  const cServer = await serveBun(teacup, { port: 0 });
+  const cServer = await serveBun(teacup, { port: 0, hostname: '127.0.0.1' });
 
   try {
     const res = await fetch(`http://127.0.0.1:${cServer.port}/api/local/who`, { headers: { 'x-token': 'abc' } });
@@ -83,7 +83,7 @@ test('mesh on Bun: teacup resolves a Bun teapot through the graph', async () => 
 
 test('mesh on Bun: a teapot refuses a bad secret over its control channel', async () => {
   const teapot = createApp({ modules: [TeapotModule], experimental: true, mesh: { secret: SECRET } });
-  const tServer = await serveBun(teapot, { port: 0 });
+  const tServer = await serveBun(teapot, { port: 0, hostname: '127.0.0.1' });
 
   const teacup = createApp({
     modules: [TeacupModule],
@@ -113,7 +113,7 @@ class ShadowingTeacupModule {}
 
 test('mesh on Bun: a remote step colliding with a local token fails the splice', async () => {
   const teapot = createApp({ modules: [TeapotModule], experimental: true, mesh: { secret: SECRET } });
-  const tServer = await serveBun(teapot, { port: 0 });
+  const tServer = await serveBun(teapot, { port: 0, hostname: '127.0.0.1' });
 
   const teacup = createApp({
     modules: [ShadowingTeacupModule],
@@ -144,14 +144,14 @@ class EmptyTeacupModule {}
 
 test('mesh on Bun: HEAD on a remote GET answers 200 with the GET headers and no body', async () => {
   const teapot = createApp({ modules: [RemoteHeadTeapotModule], experimental: true, mesh: { secret: SECRET } });
-  const tServer = await serveBun(teapot, { port: 0 });
+  const tServer = await serveBun(teapot, { port: 0, hostname: '127.0.0.1' });
 
   const teacup = createApp({
     modules: [EmptyTeacupModule],
     experimental: true,
     mesh: { teapots: [{ url: controlUrl(tServer.port), secret: SECRET }], reconnect: false },
   });
-  const cServer = await serveBun(teacup, { port: 0 });
+  const cServer = await serveBun(teacup, { port: 0, hostname: '127.0.0.1' });
 
   try {
     const res = await fetch(`http://127.0.0.1:${cServer.port}/api/remote/x`, { method: 'HEAD' });
@@ -166,8 +166,8 @@ test('mesh on Bun: HEAD on a remote GET answers 200 with the GET headers and no 
 });
 
 test('mesh on Bun: a pool sends calls round robin over its members (#103)', async () => {
-  const a = await serveBun(poolMember('a'), { port: 0 });
-  const b = await serveBun(poolMember('b'), { port: 0 });
+  const a = await serveBun(poolMember('a'), { port: 0, hostname: '127.0.0.1' });
+  const b = await serveBun(poolMember('b'), { port: 0, hostname: '127.0.0.1' });
   const teacup = poolTeacup([a.port, b.port]);
   try {
     await teacup.ready();
@@ -180,7 +180,7 @@ test('mesh on Bun: a pool sends calls round robin over its members (#103)', asyn
 });
 
 test('mesh on Bun: a pool found in DNS serves through its resolved members (#103)', async () => {
-  const a = await serveBun(poolMember('a'), { port: 0 });
+  const a = await serveBun(poolMember('a'), { port: 0, hostname: '127.0.0.1' });
   const teacup = discoveringTeacup(a.port);
   try {
     await teacup.ready();

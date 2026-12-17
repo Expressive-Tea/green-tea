@@ -37,7 +37,7 @@ class M {}
 async function serve() {
   state.pulled = 0;
   state.returned = false;
-  const server = await serveBun(createApp({ modules: [M] }), { port: 0 });
+  const server = await serveBun(createApp({ modules: [M] }), { port: 0, hostname: '127.0.0.1' });
   return { server, port: server.port };
 }
 
