@@ -26,6 +26,8 @@ export type RequestAbort = AbortSignal | ServerResponse | DenoRequestAbort;
 
 export interface AppLink extends Link {
   rpc(kind: 'scope' | 'route', name: string, ctx: RequestEnvelope, abort?: RequestAbort): Promise<unknown>;
+  /** Whether a session is adopted right now, so an RPC would go out instead of answering 503. */
+  up(): boolean;
 }
 
 /**
@@ -747,6 +749,7 @@ export function connectAppLink(args: Parameters<typeof connectLink>[0]): Promise
     manifest: { steps: [], routes: [] },
     rpc: (kind, name, ctx, signal) =>
       sendRpc(state.socket, pending, String(counter++), kind, name, ctx, timeoutMs, downHeaders, obs, signal, sweep),
+    up: () => state.socket !== undefined && !state.closed,
     close: () => {
       // Terminal, by contract. `closeLinks` runs on shutdown, and a link that reconnected after
       // the application hung up would leave a process that cannot exit.

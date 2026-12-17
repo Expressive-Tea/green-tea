@@ -11,6 +11,7 @@ import { test, expect } from 'bun:test';
 import { createApp, Step, Route, Get, Module, needs } from '../../src/index.ts';
 import { serveBun } from '../../src/bun.ts';
 import { checkNativeMeshStreams, meshStreamFixture } from '../fixtures/mesh-stream.ts';
+import { origins, poolMember, poolTeacup } from '../fixtures/mesh-pool.ts';
 
 const SECRET = 's3cr3t';
 
@@ -161,5 +162,19 @@ test('mesh on Bun: HEAD on a remote GET answers 200 with the GET headers and no 
     await teacup.close();
     cServer.stop(true);
     tServer.stop(true);
+  }
+});
+
+test('mesh on Bun: a pool sends calls round robin over its members (#103)', async () => {
+  const a = await serveBun(poolMember('a'), { port: 0 });
+  const b = await serveBun(poolMember('b'), { port: 0 });
+  const teacup = poolTeacup([a.port, b.port]);
+  try {
+    await teacup.ready();
+    expect(await origins(teacup, 4)).toEqual(['a', 'b', 'a', 'b']);
+  } finally {
+    await teacup.close();
+    a.stop(true);
+    b.stop(true);
   }
 });

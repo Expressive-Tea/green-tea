@@ -157,9 +157,16 @@ export interface MeshConfig {
    * `TlsOptions` is frozen until stable and does not declare `requestCert` or `rejectUnauthorized`;
    * `listen()` passes them to `node:https` as given, so write the object `as TlsOptions` for now.
    * The client goes through the `ws` peer dependency, on every runtime, so it must be installed.
+   *
+   * `urls` instead of `url` makes the entry a pool (#103): one logical teapot served by several
+   * members, which must all export the same steps and routes. Each call goes to the next member that
+   * is connected, round robin; a member that is down is skipped. `name` labels the teapot in logs
+   * and `mesh:*` events, and defaults to the first url. Every member shares `secret` and `tls`.
    */
   teapots?: Array<{
-    url: string;
+    name?: string;
+    url?: string;
+    urls?: string[];
     secret: string;
     tls?: {
       cert?: string | Uint8Array;

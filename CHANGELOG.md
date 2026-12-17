@@ -10,6 +10,14 @@ npm treats versions as semver and semver forbids leading zeros.
 
 ### Added
 
+- **Mesh: teapot pools** (#103, static half). A `teapots` entry takes `urls: [...]` instead of
+  `url`. The entry becomes one logical teapot served by several members, which must all export
+  the same steps and routes, or the boot fails. Each call goes to the next connected member, round
+  robin (#104), and a member that is down is skipped (#105). A member absent at boot joins once it
+  connects. `name` labels the pool in logs and `mesh:*` events, and defaults to the first url.
+  `url` still works as a pool of one. DNS discovery, `least-inflight` and retrying an idempotent
+  call on another member come later. Mesh is `@experimental`.
+
 - **Mesh RPC cancellation** (#99). A timeout still returns 504. Timeouts and client disconnects
   send `cancel`, and closing a control connection aborts that peer's outstanding RPCs. Exported
   steps and routes get the signal through `ctx.abort` or `@abort()`. The teapot records a

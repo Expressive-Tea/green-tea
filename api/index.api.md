@@ -603,7 +603,9 @@ export interface MeshConfig {
     secret?: string;
     secrets?: Record<string, string | string[]>;
     teapots?: Array<{
-        url: string;
+        name?: string;
+        url?: string;
+        urls?: string[];
         secret: string;
         tls?: {
             cert?: string | Uint8Array;
