@@ -34,6 +34,7 @@ export function asReadableStream(
   bus?: Bus,
   name = '',
   correlation: Correlation = {},
+  preamble = '',
 ): ReadableStream<Uint8Array> {
   const iterator = source[Symbol.asyncIterator]();
   const te = new TextEncoder();
@@ -55,8 +56,9 @@ export function asReadableStream(
   };
 
   return new ReadableStream<Uint8Array>({
-    start() {
+    start(controller) {
       bus?.emit('stream:open', trace);
+      if (preamble) controller.enqueue(te.encode(preamble));
     },
     async pull(controller) {
       try {
@@ -238,8 +240,19 @@ function outcomeToResponse(
   const headers = toWebHeaders(mergeInjectedHeaders(outcome.headers, injected));
 
   if (outcome.kind === 'stream') {
-    keepStreamOpen(request);
-    const frames = asReadableStream(outcome.stream, outcome.encoder, bus, outcome.route, correlation);
+    // Bun holds back the end of the response head until the body's first bytes (an empty chunk is
+    // not enough), so a stream with nothing to send yet left `fetch` unresolved (#127). A blank line
+    // is a no-op in both framings: SSE dispatches nothing on an empty data buffer, and NDJSON readers
+    // skip empty lines. Bun only, so the other runtimes keep their wire bytes unchanged.
+    const onBun = keepStreamOpen(request);
+    const frames = asReadableStream(
+      outcome.stream,
+      outcome.encoder,
+      bus,
+      outcome.route,
+      correlation,
+      onBun ? '\n' : '',
+    );
     return new Response(outcome.encoding ? compressWebStream(frames, outcome.encoding) : frames, { headers });
   }
 
