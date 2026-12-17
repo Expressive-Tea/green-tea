@@ -6,8 +6,9 @@
 import 'reflect-metadata';
 import net from 'net';
 import type { AddressInfo } from 'net';
-import { describe, it, expect, afterEach } from 'vitest';
-import { createApp, Route, Get, Module } from '../../src/index';
+import dns from 'dns';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { createApp, Route, Get, Post, Module } from '../../src/index';
 import type { App, MeshConfig } from '../../src/app/types';
 
 const SECRET = 'pool-secret';
@@ -46,6 +47,7 @@ async function freePort(): Promise<number> {
 
 const open: App[] = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
   while (open.length) await open.pop()!.close();
 });
 
@@ -145,8 +147,8 @@ describe('mesh pools', () => {
       createApp({ modules: [TeacupModule], experimental: true, mesh: { teapots } });
     const url = controlUrl(1);
 
-    expect(make([{ url, urls: [url], secret: SECRET }])).toThrow(/exactly one of url or urls/);
-    expect(make([{ secret: SECRET }])).toThrow(/exactly one of url or urls/);
+    expect(make([{ url, urls: [url], secret: SECRET }])).toThrow(/exactly one of url, urls or discover/);
+    expect(make([{ secret: SECRET }])).toThrow(/exactly one of url, urls or discover/);
     expect(make([{ urls: [], secret: SECRET }])).toThrow(/empty urls list/);
     expect(make([{ urls: [url, url], secret: SECRET }])).toThrow(/same url twice/);
     expect(
@@ -155,5 +157,149 @@ describe('mesh pools', () => {
         { name: url, url: controlUrl(2), secret: SECRET },
       ]),
     ).toThrow(/two teapot entries are named/);
+  });
+});
+
+/** A member whose `/slow` routes wait until `release()`, and that says which member answered. */
+function slowMember(id: string) {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let entered!: () => void;
+  const reached = new Promise<void>((resolve) => (entered = resolve));
+
+  @Route('/who')
+  class WhoCtl {
+    @Get('/', { export: true }) who() {
+      return { id };
+    }
+    @Get('/slow', { export: true }) async slow() {
+      entered();
+      await gate;
+      return { id };
+    }
+    @Post('/slow', { export: true }) async write() {
+      entered();
+      await gate;
+      return { id };
+    }
+  }
+  @Module({ mountpoint: '/api', controllers: [WhoCtl] })
+  class Teapot {}
+  return { Teapot, release, reached };
+}
+
+describe('mesh pools: balancing and retry', () => {
+  it("'least-inflight' sends new calls away from a member that is still busy", async () => {
+    const [pa, pb] = [await freePort(), await freePort()];
+    const a = slowMember('a');
+    const b = slowMember('b');
+    await teapotOn(pa, a.Teapot);
+    await teapotOn(pb, b.Teapot);
+    const app = teacup([{ urls: [controlUrl(pa), controlUrl(pb)], secret: SECRET, balance: 'least-inflight' }]);
+    await app.ready();
+
+    const busy = app.fetch(new Request('http://mesh.test/api/who/slow')); // a: one call waiting
+    await a.reached;
+    expect([await who(app), await who(app), await who(app)]).toEqual(['b', 'b', 'b']);
+    a.release();
+    expect(((await (await busy).json()) as { id: string }).id).toBe('a');
+  });
+
+  it('retries a GET cut off by its member dropping on another member, and never a POST', async () => {
+    const [pa, pb] = [await freePort(), await freePort()];
+    const a = slowMember('a');
+    const b = slowMember('b');
+    const dropping = await teapotOn(pa, a.Teapot);
+    await teapotOn(pb, b.Teapot);
+    b.release();
+    const app = teacup([{ urls: [controlUrl(pa), controlUrl(pb)], secret: SECRET }]);
+    await app.ready();
+
+    const get = app.fetch(new Request('http://mesh.test/api/who/slow')); // round robin: a
+    const post = app.fetch(new Request('http://mesh.test/api/who/slow', { method: 'POST' })); // b
+    await a.reached;
+    const write = await post;
+    expect(((await write.json()) as { id: string }).id).toBe('b');
+
+    const write2 = app.fetch(new Request('http://mesh.test/api/who/slow', { method: 'POST' })); // a again
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await dropping.close({ timeoutMs: 50 });
+    open.splice(open.indexOf(dropping), 1);
+
+    const read = await get;
+    expect(read.status).toBe(200);
+    expect(((await read.json()) as { id: string }).id).toBe('b');
+    expect((await write2).status).toBe(503);
+  });
+});
+
+describe('mesh pools: DNS discovery', () => {
+  type Found = { address: string; family: number }[];
+
+  function stubLookup(answer: () => Found | Error) {
+    return vi.spyOn(dns.promises, 'lookup').mockImplementation((async () => {
+      const found = answer();
+      if (found instanceof Error) throw found;
+      return found;
+    }) as never);
+  }
+
+  function discoveringTeacup(port: number, warnings: string[] = []) {
+    const app = createApp({
+      modules: [TeacupModule],
+      experimental: true,
+      logger: { debug() {}, info() {}, warn: (m: string) => warnings.push(m), error: (m: string) => warnings.push(m) },
+      mesh: {
+        teapots: [{ discover: `ws://teapots.test:${port}/__mesh__/control`, secret: SECRET }],
+        discoveryIntervalMs: 30,
+        allowInsecure: true, // teapots.test is not loopback by name; the stub points it there
+        bootTimeoutMs: 100,
+        timeoutMs: 1000,
+        heartbeatMs: 1000,
+        reconnect: FAST,
+      },
+    });
+    open.unshift(app);
+    return app;
+  }
+
+  it('connects one member per address, follows the record as it changes, and keeps members on a failed lookup', async () => {
+    const port = await freePort();
+    await teapotOn(port, member('a'));
+    let answer: Found | Error = [{ address: '127.0.0.1', family: 4 }];
+    const lookup = stubLookup(() => answer);
+    const connected: string[] = [];
+    const app = discoveringTeacup(port);
+    app.bus.on('mesh:connect', (e) => connected.push(String(e.url)));
+    await app.ready();
+
+    expect(lookup).toHaveBeenCalledWith('teapots.test', { all: true });
+    expect(await who(app)).toBe('a');
+
+    answer = new Error('ENOTFOUND teapots.test');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(await who(app)).toBe('a');
+
+    answer = [];
+    await until(async () => (await who(app)) === '404');
+
+    answer = [{ address: '127.0.0.1', family: 4 }];
+    await until(async () => (await who(app)) === 'a');
+    expect(connected.filter((url) => url === `ws://127.0.0.1:${port}/__mesh__/control`).length).toBe(2);
+  });
+
+  it('starts absent when the name does not resolve at boot, and serves once it does', async () => {
+    const port = await freePort();
+    await teapotOn(port, member('a'));
+    let answer: Found | Error = new Error('ENOTFOUND teapots.test');
+    stubLookup(() => answer);
+    const warnings: string[] = [];
+    const app = discoveringTeacup(port, warnings);
+    await app.ready();
+    expect(await who(app)).toBe('404');
+    expect(warnings.some((w) => w.includes('could not resolve ws://teapots.test'))).toBe(true);
+
+    answer = [{ address: '127.0.0.1', family: 4 }];
+    await until(async () => (await who(app)) === 'a');
   });
 });

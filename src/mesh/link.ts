@@ -28,6 +28,19 @@ export interface AppLink extends Link {
   rpc(kind: 'scope' | 'route', name: string, ctx: RequestEnvelope, abort?: RequestAbort): Promise<unknown>;
   /** Whether a session is adopted right now, so an RPC would go out instead of answering 503. */
   up(): boolean;
+  /** RPCs sent and not yet settled, which `least-inflight` balancing reads (#104). */
+  inflight(): number;
+}
+
+/**
+ * Marks the 503 of a call that was sent and then cut off by its session ending. Such a call may
+ * have run on the teapot, so a pool retries it on another member only when it is a GET or HEAD
+ * route (#105). A call refused before it was sent carries no mark and is always safe to retry.
+ */
+export const MESH_CALL_DROPPED = Symbol('mesh.callDropped');
+
+export function wasDropped(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && MESH_CALL_DROPPED in error;
 }
 
 /**
@@ -219,7 +232,7 @@ function rejectAllPending(
     releasePending(entry);
     // A call cut off mid-request by the session ending is an RPC failure like any other (#97).
     obs?.bus?.emit('mesh:rpc:error', { ...rpcEvent(entry, obs.url), status: 503, error: new Error(reason) });
-    const error = new HttpError(503, reason, undefined, headers);
+    const error = Object.assign(new HttpError(503, reason, undefined, headers), { [MESH_CALL_DROPPED]: true });
     if (entry.stream) entry.stream.end(error);
     else entry.reject(error);
   }
@@ -749,7 +762,9 @@ export function connectAppLink(args: Parameters<typeof connectLink>[0]): Promise
     manifest: { steps: [], routes: [] },
     rpc: (kind, name, ctx, signal) =>
       sendRpc(state.socket, pending, String(counter++), kind, name, ctx, timeoutMs, downHeaders, obs, signal, sweep),
-    up: () => state.socket !== undefined && !state.closed,
+    // The same test `sendRpc` makes, so a member picked as up does not answer "down" in the same tick.
+    up: () => !state.closed && state.socket?.isOpen === true,
+    inflight: () => pending.size,
     close: () => {
       // Terminal, by contract. `closeLinks` runs on shutdown, and a link that reconnected after
       // the application hung up would leave a process that cannot exit.

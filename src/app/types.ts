@@ -162,11 +162,20 @@ export interface MeshConfig {
    * members, which must all export the same steps and routes. Each call goes to the next member that
    * is connected, round robin; a member that is down is skipped. `name` labels the teapot in logs
    * and `mesh:*` events, and defaults to the first url. Every member shares `secret` and `tls`.
+   *
+   * `discover` instead finds the members in DNS: its host is resolved to one member per address
+   * (A/AAAA, such as a Kubernetes headless service), with the url's scheme, port and path, and
+   * resolved again every `discoveryIntervalMs`. With `tls`, the certificate is checked against
+   * the host the url names. `balance` picks the member for each call: `'round-robin'` (default)
+   * or `'least-inflight'`, the member with the fewest calls waiting. A GET or HEAD route whose
+   * member dropped mid-call is retried once on another member; nothing else is retried.
    */
   teapots?: Array<{
     name?: string;
     url?: string;
     urls?: string[];
+    discover?: string;
+    balance?: 'round-robin' | 'least-inflight';
     secret: string;
     tls?: {
       cert?: string | Uint8Array;
@@ -174,6 +183,8 @@ export interface MeshConfig {
       ca?: string | Uint8Array | Array<string | Uint8Array>;
     };
   }>;
+  /** How often a `discover` entry is resolved again (default: 30s). */
+  discoveryIntervalMs?: number;
   /** How long an RPC may wait for its teapot before failing with 504 (default: 30s). */
   timeoutMs?: number;
   /**

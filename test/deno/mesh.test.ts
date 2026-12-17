@@ -16,7 +16,7 @@ import { assertEquals, assertStringIncludes } from 'jsr:@std/assert';
 import { createApp, Step, Route, Get, Module, needs } from '../../src/index.ts';
 import { serveDeno } from '../../src/deno.ts';
 import { checkNativeMeshStreams, meshStreamFixture } from '../fixtures/mesh-stream.ts';
-import { origins, poolMember, poolTeacup } from '../fixtures/mesh-pool.ts';
+import { discoveringTeacup, origins, poolMember, poolTeacup } from '../fixtures/mesh-pool.ts';
 
 const SECRET = 's3cr3t';
 
@@ -206,5 +206,17 @@ Deno.test('mesh on Deno: a pool sends calls round robin over its members (#103)'
     await teacup.close();
     await a.server.shutdown();
     await b.server.shutdown();
+  }
+});
+
+Deno.test('mesh on Deno: a pool found in DNS serves through its resolved members (#103)', async () => {
+  const a = await serve(poolMember('a'));
+  const teacup = discoveringTeacup(a.port);
+  try {
+    await teacup.ready();
+    assertEquals(await origins(teacup, 2), ['a', 'a']);
+  } finally {
+    await teacup.close();
+    await a.server.shutdown();
   }
 });

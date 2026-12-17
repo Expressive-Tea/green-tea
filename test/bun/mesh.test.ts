@@ -11,7 +11,7 @@ import { test, expect } from 'bun:test';
 import { createApp, Step, Route, Get, Module, needs } from '../../src/index.ts';
 import { serveBun } from '../../src/bun.ts';
 import { checkNativeMeshStreams, meshStreamFixture } from '../fixtures/mesh-stream.ts';
-import { origins, poolMember, poolTeacup } from '../fixtures/mesh-pool.ts';
+import { discoveringTeacup, origins, poolMember, poolTeacup } from '../fixtures/mesh-pool.ts';
 
 const SECRET = 's3cr3t';
 
@@ -176,5 +176,17 @@ test('mesh on Bun: a pool sends calls round robin over its members (#103)', asyn
     await teacup.close();
     a.stop(true);
     b.stop(true);
+  }
+});
+
+test('mesh on Bun: a pool found in DNS serves through its resolved members (#103)', async () => {
+  const a = await serveBun(poolMember('a'), { port: 0 });
+  const teacup = discoveringTeacup(a.port);
+  try {
+    await teacup.ready();
+    expect(await origins(teacup, 2)).toEqual(['a', 'a']);
+  } finally {
+    await teacup.close();
+    a.stop(true);
   }
 });

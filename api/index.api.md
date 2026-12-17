@@ -593,6 +593,7 @@ export const MESH_CONTROL_PATH = "/__mesh__/control";
 export interface MeshConfig {
     allowInsecure?: boolean;
     bootTimeoutMs?: number;
+    discoveryIntervalMs?: number;
     heartbeatMs?: number;
     maxInflightPerPeer?: number;
     onManifestChange?: 'refuse';
@@ -606,6 +607,8 @@ export interface MeshConfig {
         name?: string;
         url?: string;
         urls?: string[];
+        discover?: string;
+        balance?: 'round-robin' | 'least-inflight';
         secret: string;
         tls?: {
             cert?: string | Uint8Array;

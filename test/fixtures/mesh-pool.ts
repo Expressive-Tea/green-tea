@@ -34,6 +34,18 @@ export function poolTeacup(ports: number[]) {
   });
 }
 
+/** A teacup whose pool is found in DNS: `localhost`, so the real resolver answers. */
+export function discoveringTeacup(port: number) {
+  return createApp({
+    modules: [PoolTeacup],
+    experimental: true,
+    mesh: {
+      teapots: [{ discover: `ws://localhost:${port}/__mesh__/control`, secret: POOL_SECRET }],
+      bootTimeoutMs: 300,
+    },
+  });
+}
+
 /** The member that served each of `n` calls, in order. */
 export async function origins(app: ReturnType<typeof createApp>, n: number): Promise<string[]> {
   const out: string[] = [];

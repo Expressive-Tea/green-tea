@@ -15,8 +15,16 @@ npm treats versions as semver and semver forbids leading zeros.
   the same steps and routes, or the boot fails. Each call goes to the next connected member, round
   robin (#104), and a member that is down is skipped (#105). A member absent at boot joins once it
   connects. `name` labels the pool in logs and `mesh:*` events, and defaults to the first url.
-  `url` still works as a pool of one. DNS discovery, `least-inflight` and retrying an idempotent
-  call on another member come later. Mesh is `@experimental`.
+  `url` still works as a pool of one. Mesh is `@experimental`.
+
+- **Mesh: DNS discovery, `least-inflight` and a retry for reads** (#103, #104, #105). An entry
+  with `discover: 'ws://teapots.ns.svc:4000/__mesh__/control'` resolves its host to one member
+  per address (A/AAAA, such as a Kubernetes headless service). The lookup runs again every
+  `discoveryIntervalMs` (30 s by default): new addresses join and missing ones leave, and a
+  failed lookup keeps the members the pool already has. With `tls`, the certificate is checked
+  against the host the url names. `balance: 'least-inflight'` sends each call to the member with
+  the fewest calls waiting. A GET or HEAD route cut off by its member dropping is retried once on
+  another member; steps and writes are never retried, because they may already have run.
 
 - **Mesh RPC cancellation** (#99). A timeout still returns 504. Timeouts and client disconnects
   send `cancel`, and closing a control connection aborts that peer's outstanding RPCs. Exported
