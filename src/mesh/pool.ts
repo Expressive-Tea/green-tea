@@ -38,14 +38,16 @@ export interface Pool extends AppLink {
   refresh(): void;
 }
 
-/** What one manifest exports, as `kind name` keys, built once per manifest object. */
-const EXPORTS = new WeakMap<Manifest, Set<string>>();
+/** What one manifest exports, by kind, built once per manifest object. */
+type Exports = Record<'scope' | 'route', Set<string>>;
+const EXPORTS = new WeakMap<Manifest, Exports>();
 
-function exportsOf(manifest: Manifest): Set<string> {
+// No key is built per call: a string per RPC is the kind of cost the mesh hot path has paid for before.
+function exportsOf(manifest: Manifest): Exports {
   let keys = EXPORTS.get(manifest);
 
   if (!keys) {
-    keys = new Set([...manifest.steps.map((s) => `scope ${s}`), ...manifest.routes.map((r) => `route ${r.pattern}`)]);
+    keys = { scope: new Set(manifest.steps), route: new Set(manifest.routes.map((r) => r.pattern)) };
     EXPORTS.set(manifest, keys);
   }
 
@@ -77,7 +79,13 @@ const idempotent = (ctx: RequestEnvelope): boolean => ctx.method === 'GET' || ct
  * is up, from `next` on. None up: the first that exports it anyway, so the call fails as a down
  * link does. -1 when no member exports it.
  */
-function pickIndex(members: readonly AppLink[], next: number, score: (member: AppLink) => number, key: string): number {
+function pickIndex(
+  members: readonly AppLink[],
+  next: number,
+  score: (member: AppLink) => number,
+  kind: 'scope' | 'route',
+  token: string,
+): number {
   let best = -1;
   let bestScore = Infinity;
   let fallback = -1;
@@ -86,7 +94,7 @@ function pickIndex(members: readonly AppLink[], next: number, score: (member: Ap
   for (let i = 0; i < members.length; i++) {
     const at = (next + i) % members.length;
     const member = members[at]!;
-    if (!exportsOf(member.manifest).has(key)) continue;
+    if (!exportsOf(member.manifest)[kind].has(token)) continue;
     if (fallback === -1) fallback = at;
     if (!member.up()) continue;
     const s = score(member);
@@ -116,7 +124,9 @@ export function createPool(name: string, strategy: BalanceStrategy = 'round-robi
   let next = 0;
 
   const pick = (kind: 'scope' | 'route', token: string): AppLink => {
-    const chosen = pickIndex(members, next, score, `${kind} ${token}`);
+    // A pool of one (every plain `url` entry) has nothing to choose: no scan, no score.
+    if (members.length === 1 && exportsOf(members[0]!.manifest)[kind].has(token)) return members[0]!;
+    const chosen = pickIndex(members, next, score, kind, token);
     if (chosen === -1) throw new HttpError(503, `mesh: no member of teapot ${name} exports '${token}'`);
     next = (chosen + 1) % members.length;
     return members[chosen]!;
