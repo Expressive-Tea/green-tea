@@ -175,8 +175,8 @@ describe('mesh skeleton integration', () => {
   });
 
   it('refuses to boot when two teapots export the same route, naming both', async () => {
-    // No load balancing exists yet, so picking one silently would be a wrong answer that
-    // callers could come to depend on — and it would make adding LB later a breaking change.
+    // Two separate entries are two teapots, not a pool: picking one silently would be a wrong
+    // answer callers could come to depend on. Balancing is opt-in through one entry's `urls` (#103).
     const a = createApp({ modules: [DupTeapotModule], experimental: true, mesh: { secret: SECRET } });
     const b = createApp({ modules: [DupTeapotModule], experimental: true, mesh: { secret: SECRET } });
     const aServer = await a.listen(0);
@@ -195,7 +195,7 @@ describe('mesh skeleton integration', () => {
     });
 
     await expect(teacup.fetch(new Request('http://x/c/ok'))).rejects.toThrow(/GET \/api\/dup\/ping/);
-    await expect(teacup.fetch(new Request('http://x/c/ok'))).rejects.toThrow(/load balancing/i);
+    await expect(teacup.fetch(new Request('http://x/c/ok'))).rejects.toThrow(/list their urls under one entry/);
 
     aServer.close();
     bServer.close();

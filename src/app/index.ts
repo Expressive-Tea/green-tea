@@ -1348,8 +1348,8 @@ function assertRemoteRouteFits(accepted: RemoteRoute[], route: RemoteRoute): voi
     throw new Error(
       `mesh: ambiguous remote route '${showRoute(route)}' from ${route.url} conflicts with ` +
         `'${showRoute(owner)}' from ${owner.url} — ` +
-        'load balancing across teapots is not implemented yet, so green-tea will not choose one for you. ' +
-        'Export it from a single teapot.',
+        'two teapot entries export it, and green-tea will not choose between them. If they are copies of one ' +
+        'teapot, list their urls under one entry to balance calls across them; otherwise export it from a single teapot.',
     );
   }
 
