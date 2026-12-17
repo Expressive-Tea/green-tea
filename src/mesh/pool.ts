@@ -1,6 +1,6 @@
 import type { AppLink } from './link';
 import { wasDropped } from './link';
-import type { RequestEnvelope } from './protocol';
+import type { Manifest, RequestEnvelope } from './protocol';
 import { HttpError } from '../signals';
 
 /**
@@ -34,37 +34,77 @@ export interface Pool extends AppLink {
   readonly members: readonly AppLink[];
   add(member: AppLink): void;
   remove(index: number): void;
+  /** Recomputes `manifest` from the members' own: call it after a member's manifest changed. */
+  refresh(): void;
+}
+
+/** What one manifest exports, as `kind name` keys, built once per manifest object. */
+const EXPORTS = new WeakMap<Manifest, Set<string>>();
+
+function exportsOf(manifest: Manifest): Set<string> {
+  let keys = EXPORTS.get(manifest);
+
+  if (!keys) {
+    keys = new Set([...manifest.steps.map((s) => `scope ${s}`), ...manifest.routes.map((r) => `route ${r.pattern}`)]);
+    EXPORTS.set(manifest, keys);
+  }
+
+  return keys;
+}
+
+/**
+ * Everything any member exports (#106): a step or route is served while one member has it, and
+ * each call goes only to members that have it. Under `'refuse'` the members agree, so this is
+ * simply their manifest.
+ */
+function merged(members: readonly AppLink[]): Manifest {
+  const steps = new Set<string>();
+  const routes = new Map<string, Manifest['routes'][number]>();
+
+  for (const { manifest } of members) {
+    for (const step of manifest.steps) steps.add(step);
+    for (const route of manifest.routes)
+      if (!routes.has(`${route.method} ${route.pattern}`)) routes.set(`${route.method} ${route.pattern}`, route);
+  }
+
+  return { steps: [...steps], routes: [...routes.values()] };
 }
 
 const idempotent = (ctx: RequestEnvelope): boolean => ctx.method === 'GET' || ctx.method === 'HEAD';
 
-/** The index of the member for the next call: the best-scoring one that is up, from `next` on. */
-function pickIndex(members: readonly AppLink[], next: number, score: (member: AppLink) => number): number {
+/**
+ * The index of the member for the next call: of those that export `key`, the best-scoring one that
+ * is up, from `next` on. None up: the first that exports it anyway, so the call fails as a down
+ * link does. -1 when no member exports it.
+ */
+function pickIndex(members: readonly AppLink[], next: number, score: (member: AppLink) => number, key: string): number {
   let best = -1;
   let bestScore = Infinity;
+  let fallback = -1;
 
   // ponytail: a linear scan per call, fine for the handful of members a pool has.
   for (let i = 0; i < members.length; i++) {
     const at = (next + i) % members.length;
     const member = members[at]!;
+    if (!exportsOf(member.manifest).has(key)) continue;
+    if (fallback === -1) fallback = at;
     if (!member.up()) continue;
     const s = score(member);
     if (s < bestScore) [best, bestScore] = [at, s];
   }
 
-  // None up: the next one anyway, so the call fails as a down link does.
-  return best === -1 ? next % members.length : best;
+  return best === -1 ? fallback : best;
 }
 
 type Call = Parameters<AppLink['rpc']>;
 
 /** Runs a GET or HEAD route call, and once more on another member that is up if its member dropped it. */
-async function withRetry(first: AppLink, pick: () => AppLink, call: Call): Promise<unknown> {
+async function withRetry(first: AppLink, pick: (kind: Call[0], name: string) => AppLink, call: Call): Promise<unknown> {
   try {
     return await first.rpc(...call);
   } catch (error) {
     if (!wasDropped(error)) throw error;
-    const second = pick();
+    const second = pick(call[0], call[1]);
     if (second === first || !second.up()) throw error;
     return second.rpc(...call);
   }
@@ -75,9 +115,9 @@ export function createPool(name: string, strategy: BalanceStrategy = 'round-robi
   const score = SCORE[strategy];
   let next = 0;
 
-  const pick = (): AppLink => {
-    if (!members.length) throw new HttpError(503, `mesh: teapot ${name} has no members`);
-    const chosen = pickIndex(members, next, score);
+  const pick = (kind: 'scope' | 'route', token: string): AppLink => {
+    const chosen = pickIndex(members, next, score, `${kind} ${token}`);
+    if (chosen === -1) throw new HttpError(503, `mesh: no member of teapot ${name} exports '${token}'`);
     next = (chosen + 1) % members.length;
     return members[chosen]!;
   };
@@ -86,14 +126,18 @@ export function createPool(name: string, strategy: BalanceStrategy = 'round-robi
     members,
     manifest: { steps: [], routes: [] },
     add(member) {
-      if (!members.length) pool.manifest = member.manifest;
       members.push(member);
+      pool.refresh();
     },
     remove(index) {
       members.splice(index, 1);
+      pool.refresh();
+    },
+    refresh() {
+      pool.manifest = merged(members);
     },
     rpc: (kind, route, ctx, abort) => {
-      const first = pick();
+      const first = pick(kind, route);
       // Only a call that may be retried pays for the extra await.
       return kind === 'route' && members.length > 1 && idempotent(ctx)
         ? withRetry(first, pick, [kind, route, ctx, abort])

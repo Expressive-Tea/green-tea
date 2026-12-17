@@ -26,6 +26,13 @@ npm treats versions as semver and semver forbids leading zeros.
   the fewest calls waiting. A GET or HEAD route cut off by its member dropping is retried once on
   another member; steps and writes are never retried, because they may already have run.
 
+- **Mesh: `onManifestChange: 'reconcile'`** (#106). For a rolling deploy: pool members may
+  export different steps and routes, at boot and after it, and a returning teapot is taken with
+  the manifest it now has. Every call goes only to members that export what it calls, under either
+  policy, so a route one member added never reaches a member that would 404. A step that no member
+  exports answers 503 until one does. The graph stays as boot built it. `'refuse'` is still the
+  default.
+
 - **Mesh RPC cancellation** (#99). A timeout still returns 504. Timeouts and client disconnects
   send `cancel`, and closing a control connection aborts that peer's outstanding RPCs. Exported
   steps and routes get the signal through `ctx.abort` or `@abort()`. The teapot records a

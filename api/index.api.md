@@ -584,7 +584,7 @@ export interface Manifest {
 }
 
 // @public
-export type ManifestPolicy = 'refuse';
+export type ManifestPolicy = 'refuse' | 'reconcile';
 
 // @public
 export const MESH_CONTROL_PATH = "/__mesh__/control";
@@ -596,7 +596,7 @@ export interface MeshConfig {
     discoveryIntervalMs?: number;
     heartbeatMs?: number;
     maxInflightPerPeer?: number;
-    onManifestChange?: 'refuse';
+    onManifestChange?: 'refuse' | 'reconcile';
     reconnect?: boolean | {
         initialDelayMs?: number;
         maxDelayMs?: number;

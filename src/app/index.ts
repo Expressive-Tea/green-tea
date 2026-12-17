@@ -1484,8 +1484,6 @@ interface PoolSlot {
   pool: Pool;
   /** Urls of the members in the pool, in the order they joined (parallel to `pool.members`). */
   joined: string[];
-  /** Members that gave up for good. */
-  gone: Set<string>;
   /** Whether the pool has served: registered at boot, or brought in by a late member. */
   present: boolean;
   /** What closes each member: its link, or the retry that will bring it in. */
@@ -1524,27 +1522,32 @@ function connectMember(ctx: MembershipContext, slot: PoolSlot, url: string): Pro
     onManifestChange: mesh.onManifestChange,
     logger,
     bus,
-    onReconnect: (manifest) => {
-      if (!pool.members.length) return; // still booting; registration reads the manifest itself
-      pool.manifest = { steps: pool.manifest.steps, routes: manifest.routes };
+    onReconnect: () => {
+      if (!slot.present) return; // still booting; registration reads the manifest itself
+      pool.refresh();
       applyMembership(ctx, entry.name, buildAppRemote(pool).routes);
     },
     onGone: () => memberGone(ctx, slot, url),
   });
 }
 
+/** Takes a member out of its pool; what it alone exported goes with it. Returns whether it was in. */
+function leavePool(ctx: MembershipContext, slot: PoolSlot, url: string): boolean {
+  const at = slot.joined.indexOf(url);
+  if (at === -1) return false;
+  slot.pool.remove(at);
+  slot.joined.splice(at, 1);
+  applyMembership(ctx, slot.entry.name, slot.pool.members.length ? buildAppRemote(slot.pool).routes : []);
+  return true;
+}
+
 function memberGone(ctx: MembershipContext, slot: PoolSlot, url: string): void {
   const { name } = slot.entry;
-  slot.gone.add(url);
-  const left = slot.pool.members.length - slot.gone.size;
+  if (!leavePool(ctx, slot, url)) return;
+  const left = slot.pool.members.length;
 
-  if (left > 0) {
-    ctx.logger.warn(`mesh: ${url} is gone for good — teapot ${name} keeps serving from ${left} member(s).`);
-    return;
-  }
-
-  ctx.logger.warn(`mesh: teapot ${name} is gone for good — its routes are removed and now answer 404.`);
-  applyMembership(ctx, name, []);
+  if (left > 0) ctx.logger.warn(`mesh: ${url} is gone for good — teapot ${name} keeps serving from ${left} member(s).`);
+  else ctx.logger.warn(`mesh: teapot ${name} is gone for good — its routes are removed and now answer 404.`);
 }
 
 /** Two manifests export the same steps and routes, order aside. */
@@ -1556,9 +1559,9 @@ function sameManifest(a: Manifest, b: Manifest): boolean {
 
 /**
  * A member that connected after boot joins its pool. The first member of a pool that missed boot
- * brings the pool in, as a late teapot always has; a later one must export every step the pool's
- * graph was built on, or it is left out. Different routes only warn: routing each to the members
- * that export it is `onManifestChange: 'reconcile'` (#106).
+ * brings the pool in, as a late teapot always has. Under `'refuse'` a later one must export every
+ * step the pool's graph was built on, or it is left out; under `'reconcile'` it joins with what it
+ * has (#106). Either way each call goes only to members that export what it calls.
  */
 function joinPool(ctx: MembershipContext, slot: PoolSlot, url: string, link: Link): boolean {
   const { pool, entry } = slot;
@@ -1572,7 +1575,7 @@ function joinPool(ctx: MembershipContext, slot: PoolSlot, url: string, link: Lin
     return true;
   }
 
-  const missing = missingFromManifest(pool.manifest, link.manifest);
+  const missing = reconciles(ctx.mesh) ? [] : missingFromManifest(pool.manifest, link.manifest);
 
   if (missing.length) {
     ctx.logger.error(
@@ -1580,12 +1583,6 @@ function joinPool(ctx: MembershipContext, slot: PoolSlot, url: string, link: Lin
     );
     return false;
   }
-
-  if (!sameManifest(pool.manifest, link.manifest))
-    ctx.logger.warn(
-      `mesh: ${url} exports different routes from the rest of teapot ${entry.name} — every member still gets every ` +
-        "call until onManifestChange: 'reconcile' (#106).",
-    );
 
   addMember(slot, url, link);
   applyMembership(ctx, entry.name, buildAppRemote(pool).routes);
@@ -1726,18 +1723,22 @@ function retryLateMember(
   };
 }
 
+const reconciles = (mesh: MeshConfig): boolean => mesh.onManifestChange === 'reconcile';
+
 /**
- * Boot fails when the members of one pool disagree: the graph is built on one manifest, and a call
- * may land on any member.
+ * Under `'refuse'` boot fails when the members of one pool disagree: that is a deploy in progress
+ * or a misconfiguration, and `'reconcile'` is the opt-in for serving through it (#106).
  */
-function assertPoolAgrees(slot: PoolSlot): void {
+function assertPoolAgrees(mesh: MeshConfig, slot: PoolSlot): void {
+  if (reconciles(mesh)) return;
   const [first, ...rest] = slot.pool.members;
 
   for (const [i, member] of rest.entries()) {
     if (sameManifest(first!.manifest, member.manifest)) continue;
     throw new Error(
       `mesh: the members of teapot ${slot.entry.name} export different steps or routes: ${slot.joined[0]} and ` +
-        `${slot.joined[i + 1]}. Every member of a pool must export the same thing.`,
+        `${slot.joined[i + 1]}. Every member of a pool must export the same thing, unless ` +
+        "onManifestChange is 'reconcile'.",
     );
   }
 }
@@ -1775,13 +1776,7 @@ async function discoverAtBoot(logger: Logger, slot: PoolSlot): Promise<void> {
 function dropMember(ctx: MembershipContext, slot: PoolSlot, url: string): void {
   slot.handles.get(url)?.close();
   slot.handles.delete(url);
-  slot.gone.delete(url);
-  const at = slot.joined.indexOf(url);
-  if (at === -1) return;
-  slot.pool.remove(at);
-  slot.joined.splice(at, 1);
-  ctx.logger.info(`mesh: ${url} left teapot ${slot.entry.name}: DNS no longer lists it`);
-  if (!slot.pool.members.length) applyMembership(ctx, slot.entry.name, []);
+  if (leavePool(ctx, slot, url)) ctx.logger.info(`mesh: ${url} left teapot ${slot.entry.name}: DNS no longer lists it`);
 }
 
 /**
@@ -1825,7 +1820,7 @@ function registerPool(ctx: MembershipContext, registry: Registry, slot: PoolSlot
   }
 
   slot.present = true;
-  assertPoolAgrees(slot);
+  assertPoolAgrees(ctx.mesh, slot);
   const { steps, routes } = buildAppRemote(pool);
   const origin = `mesh:${entry.name}`;
 
@@ -1863,7 +1858,6 @@ async function spliceRemoteScopes(
     entry,
     pool: createPool(entry.name, entry.balance),
     joined: [],
-    gone: new Set(),
     present: false,
     handles: new Map(),
   }));

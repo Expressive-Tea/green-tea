@@ -8,7 +8,7 @@ import net from 'net';
 import type { AddressInfo } from 'net';
 import dns from 'dns';
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { createApp, Route, Get, Post, Module } from '../../src/index';
+import { createApp, Route, Get, Post, Module, Step, needs } from '../../src/index';
 import type { App, MeshConfig } from '../../src/app/types';
 
 const SECRET = 'pool-secret';
@@ -58,12 +58,12 @@ async function teapotOn(port: number, module: new () => unknown): Promise<App> {
   return teapot;
 }
 
-function teacup(teapots: MeshConfig['teapots'], warnings: string[] = []): App {
+function teacup(teapots: MeshConfig['teapots'], warnings: string[] = [], extra: Partial<MeshConfig> = {}): App {
   const app = createApp({
     modules: [TeacupModule],
     experimental: true,
     logger: { debug() {}, info() {}, warn: (m: string) => warnings.push(m), error: (m: string) => warnings.push(m) },
-    mesh: { teapots, bootTimeoutMs: 100, timeoutMs: 1000, heartbeatMs: 1000, reconnect: FAST },
+    mesh: { teapots, bootTimeoutMs: 100, timeoutMs: 1000, heartbeatMs: 1000, reconnect: FAST, ...extra },
   });
   open.unshift(app); // closed before the teapots
   return app;
@@ -301,5 +301,99 @@ describe('mesh pools: DNS discovery', () => {
 
     answer = [{ address: '127.0.0.1', family: 4 }];
     await until(async () => (await who(app)) === 'a');
+  });
+});
+
+/** A member exporting step 'origin' (unless `withStep` is false) and route /api/who; the teacup's /api/local/origin needs the step. */
+function stepMember(id: string, withStep = true) {
+  @Step({ provides: 'origin', needs: [], export: true })
+  class Origin {
+    run() {
+      return { origin: id };
+    }
+  }
+  @Route('/who')
+  class WhoCtl {
+    @Get('/', { export: true }) who() {
+      return { id };
+    }
+  }
+  @Module({ mountpoint: '/api', controllers: [WhoCtl], steps: withStep ? [Origin] : [] })
+  class Teapot {}
+  return Teapot;
+}
+
+@Route('/local')
+class OriginCtl {
+  @Get('/origin') origin(@needs('origin') origin: string) {
+    return { origin };
+  }
+}
+@Module({ mountpoint: '/api', controllers: [OriginCtl] })
+class OriginTeacup {}
+
+describe("mesh pools: onManifestChange 'reconcile' (#106)", () => {
+  const more = async (app: App) => (await app.fetch(new Request('http://mesh.test/api/more'))).status;
+
+  it('sends a route only to the members that export it, under either policy', async () => {
+    const [a, b] = [await freePort(), await freePort()];
+    await teapotOn(a, member('a'));
+    const app = teacup([{ urls: [controlUrl(a), controlUrl(b)], secret: SECRET }]);
+    await app.ready();
+    expect(await more(app)).toBe(404);
+
+    await teapotOn(b, member('b', true)); // b also exports /api/more
+    await until(async () => (await more(app)) === 200);
+    for (let i = 0; i < 4; i++) expect(await more(app)).toBe(200); // never sent to a, which would 404
+    await until(async () => [await who(app), await who(app)].includes('b'));
+  });
+
+  it('boots with members that export different things, and serves the union', async () => {
+    const [a, b] = [await freePort(), await freePort()];
+    await teapotOn(a, member('a'));
+    await teapotOn(b, member('b', true));
+    const app = teacup([{ urls: [controlUrl(a), controlUrl(b)], secret: SECRET }], [], {
+      onManifestChange: 'reconcile',
+    });
+    await app.ready();
+
+    for (let i = 0; i < 4; i++) expect(await more(app)).toBe(200);
+    expect([await who(app), await who(app)].sort()).toEqual(['a', 'b']);
+  });
+
+  it('takes back a member that returns without a step, sends the step elsewhere, and 503s once nobody has it', async () => {
+    const [a, b] = [await freePort(), await freePort()];
+    const first = await teapotOn(a, stepMember('a'));
+    const keeper = await teapotOn(b, stepMember('b'));
+    const app = createApp({
+      modules: [OriginTeacup],
+      experimental: true,
+      logger: { debug() {}, info() {}, warn() {}, error() {} },
+      mesh: {
+        teapots: [{ urls: [controlUrl(a), controlUrl(b)], secret: SECRET }],
+        onManifestChange: 'reconcile',
+        bootTimeoutMs: 100,
+        timeoutMs: 1000,
+        heartbeatMs: 1000,
+        reconnect: FAST,
+      },
+    });
+    open.unshift(app);
+    await app.ready();
+    const origin = async () => {
+      const res = await app.fetch(new Request('http://mesh.test/api/local/origin'));
+      return res.status === 200 ? ((await res.json()) as { origin: string }).origin : String(res.status);
+    };
+    expect([await origin(), await origin()].sort()).toEqual(['a', 'b']);
+
+    await first.close();
+    open.splice(open.indexOf(first), 1);
+    await teapotOn(a, stepMember('a2', false)); // back on the same address, without the step
+    await until(async () => (await who(app)) === 'a2' || (await who(app)) === 'a2'); // a is serving again
+    for (let i = 0; i < 4; i++) expect(await origin()).toBe('b');
+
+    await keeper.close();
+    open.splice(open.indexOf(keeper), 1);
+    await until(async () => (await origin()) === '503');
   });
 });

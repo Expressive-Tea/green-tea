@@ -59,14 +59,14 @@ export interface ReconnectOptions {
 /**
  * What to do when a reconnecting teapot answers with a manifest that no longer backs the graph.
  *
- * Only `'refuse'` exists. It is a named strategy rather than implicit behaviour so that hot graph
- * reconciliation can arrive later as `'reconcile'` *additively* — peers run on separate deploy
- * cadences, and silently changing what the default means is the worst kind of breaking change.
+ * `'refuse'` (default) hangs up on that session and keeps retrying. `'reconcile'` (#106) takes the
+ * manifest as it is: a pool routes each step and route only to the members that export it, and a
+ * step no member exports answers 503 until one does. The graph itself stays as boot built it.
  *
  * @experimental Part of the mesh, which needs `createApp({ experimental: true })`: outside the
  * API freeze, so it may change in any release.
  */
-export type ManifestPolicy = 'refuse';
+export type ManifestPolicy = 'refuse' | 'reconcile';
 
 /**
  * A connection failure the peer decided, rather than one the network caused.
@@ -679,15 +679,20 @@ function refuseSession(
   return fingerprint;
 }
 
-/** A session was adopted. When it is a returning one: keep the boot steps, take its routes (D15), and tell the caller. */
+/**
+ * A session was adopted. When it is a returning one: take its routes (D15), and its steps too under
+ * `'reconcile'`, which is what lets a pool stop sending a step to a member that dropped it (#106).
+ * Under `'refuse'` the boot steps stay, since the session was only adopted because it has them.
+ */
 function reconnected(
   returning: boolean,
   link: Link,
   returned: Manifest,
   onReconnect: ((manifest: Manifest) => void) | undefined,
+  reconciles: boolean,
 ): void {
   if (!returning) return;
-  link.manifest = { steps: link.manifest.steps, routes: returned.routes };
+  link.manifest = { steps: reconciles ? returned.steps : link.manifest.steps, routes: returned.routes };
   onReconnect?.(link.manifest);
 }
 
@@ -755,6 +760,7 @@ export function connectAppLink(args: Parameters<typeof connectLink>[0]): Promise
   const obs = { bus: args.bus, url: args.url }; // one per link, not one per RPC
   const sweep: ClientSweep = { pending, state, obs, timer: undefined };
   const giveUp = (): void => stopForGood(state, args.onGone);
+  const reconciles = args.onManifestChange === 'reconcile';
 
   const link: AppLink = {
     // replaced with the real manifest before this object escapes. A reconnect keeps the boot
@@ -816,7 +822,7 @@ export function connectAppLink(args: Parameters<typeof connectLink>[0]): Promise
 
   /** Adopt an established session, or refuse it when its manifest no longer backs the graph. */
   const adopt = (session: Session): boolean => {
-    const missing = missingFromManifest(link.manifest, session.manifest);
+    const missing = reconciles ? [] : missingFromManifest(link.manifest, session.manifest);
 
     if (missing.length > 0) {
       refusalLogged = refuseSession(session, missing, refusalLogged, args.url, args.logger);
@@ -828,7 +834,7 @@ export function connectAppLink(args: Parameters<typeof connectLink>[0]): Promise
     const returning = adopted;
     adopted = true;
     args.bus?.emit('mesh:connect', { name: args.url, url: args.url });
-    reconnected(returning, link, session.manifest, args.onReconnect);
+    reconnected(returning, link, session.manifest, args.onReconnect, reconciles);
 
     return true;
   };

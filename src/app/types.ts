@@ -222,13 +222,18 @@ export interface MeshConfig {
    *
    * `'refuse'` hangs up on that session and keeps retrying — a partial deploy may still restore it.
    * Serving against a manifest that no longer backs the graph would surface as a 500 that looks
-   * like application code. A future `'reconcile'` will rebuild the graph instead; it is named here
-   * rather than left implicit so that arriving is additive rather than a change of default.
+   * like application code.
    *
-   * Only steps count. Routes are not part of the graph, so a returning teapot's routes replace its
+   * `'reconcile'` (#106) takes the manifest as it is, which is what a rolling deploy of a pool
+   * needs: members may export different steps and routes, at boot and after it, and each step and
+   * route is sent only to the members that export it. A step no member exports answers 503 until one
+   * does; a route no member exports answers 404. The graph stays as boot built it, so a step that
+   * appears only after boot is not added.
+   *
+   * Under `'refuse'` only steps count. Routes are not part of the graph, so a returning teapot's routes replace its
    * old ones: a route it added is served, one it dropped answers `404` (D15).
    */
-  onManifestChange?: 'refuse';
+  onManifestChange?: 'refuse' | 'reconcile';
   /**
    * How long boot keeps trying to reach a teapot before giving up on it (default: `timeoutMs`,
    * so 30s). Attempts use the same backoff as reconnection.
