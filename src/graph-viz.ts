@@ -86,7 +86,7 @@ const BRAND_LOGO =
  * chip, and a token served degraded (`mesh:degraded`) is grey and dashed. Added only to a graph that has
  * remote nodes, so the page of an app without mesh is byte-for-byte what it was.
  */
-const MESH_SCRIPT = `
+export const MESH_SCRIPT = `
   var TEAPOT_COLORS = ['#e8590c', '#0ca678', '#d6336c', '#1c7ed6', '#f59f00', '#7048e8'], teapots = [];
   var teapotColor = function (t) {
     if (t === 'degraded') return '#8b949e';
@@ -103,7 +103,7 @@ const MESH_SCRIPT = `
     s.innerHTML = '<i class="sw" style="background:var(--panel);border-color:' + teapotColor(t) + '"></i>' + (t === 'degraded' ? 'degraded' : 'teapot ' + t.replace(/[<>&"]/g, ''));
     document.getElementById('legend').appendChild(s);
   });`;
-const MESH_STYLE = `
+export const MESH_STYLE = `
       { selector: 'node[tcolor]', style: { 'border-color': 'data(tcolor)', 'border-width': 2.5 } },
       { selector: 'node[teapot = "degraded"]', style: { 'border-style': 'dashed' } },`;
 
