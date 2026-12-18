@@ -26,6 +26,13 @@ npm treats versions as semver and semver forbids leading zeros.
   the fewest calls waiting. A GET or HEAD route cut off by its member dropping is retried once on
   another member; steps and writes are never retried, because they may already have run.
 
+- **Mesh: a dev status page and remote nodes in `/__graph__`** (#109). `mesh: { status: true }` serves
+  `GET /__mesh__/status`, HTML or JSON with `Accept: application/json`: each teapot entry with its
+  members (link up or down, calls in flight, p50/p99 of the last 256 answered calls), the steps and
+  routes it exports, the tokens served degraded, and on a teapot the connected teacups by identity.
+  It listens to `mesh:*` events only when on. Dev only: it shows the topology unauthenticated.
+  `/__graph__` colours each teapot's remote steps and adds a legend chip per teapot; a graph with
+  no remote nodes renders exactly as before. Mesh is `@experimental`.
 - **Mesh: `onManifestChange: 'reconcile'`** (#106). For a rolling deploy: pool members may
   export different steps and routes, at boot and after it, and a returning teapot is taken with
   the manifest it now has. Every call goes only to members that export what it calls, under either

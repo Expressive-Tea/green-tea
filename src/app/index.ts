@@ -51,6 +51,7 @@ import {
   type RequestAbort,
 } from '../mesh/link';
 import { createPool, type BalanceStrategy, type Pool } from '../mesh/pool';
+import { meshStatusPage, type MeshView, type PoolView } from '../mesh/status';
 import { nodeRequire } from '../node-require';
 import { tlsSocketCtor } from '../http/ws-adapter';
 import { Rooms } from '../rooms';
@@ -342,6 +343,8 @@ export function createApp(opts: AppOptions): App {
   let server: http.Server | undefined;
   const streams = new Set<() => void>();
   const degradedProviders: string[] = []; // optional providers that failed to boot (running degraded)
+  // The dev mesh status page (#109): listening starts here, before any link, only when it is on.
+  const meshStatus = meshStatusPage(opts.mesh, bus);
 
   // Collect declarations from modules, then splice in plugin- and built-in-provided nodes.
   const viewsCtx: ViewsContext = { views: opts.views, viewEngine: opts.viewEngine };
@@ -381,6 +384,7 @@ export function createApp(opts: AppOptions): App {
     if (opts.mesh && !booted) {
       const spliced = await spliceRemoteScopes(opts.mesh, bus, registry, logger, reserved, publishRemote);
       meshLinks.push(...spliced.meshLinks);
+      meshStatus.show(spliced.view);
       // Without this the error is `missing dependency: auth needed by getUser` and says nothing
       // about the teapot that was away — which is the actual cause every time it is the cause.
       const meshNote = spliced.absent.length
@@ -423,6 +427,7 @@ export function createApp(opts: AppOptions): App {
     const routes: RouteDef[] = [];
     if (opts.devGraph) routes.push(devGraphRoute(graph));
     if (opts.devOpenapi) routes.push(openApiRoute(openapi));
+    routes.push(...meshStatus.routes);
     return routes;
   };
 
@@ -1832,6 +1837,16 @@ function registerPool(ctx: MembershipContext, registry: Registry, slot: PoolSlot
   ctx.table.set(entry.name, routes, true);
 }
 
+/** A slot as the status page sees it: every url it knows, joined or still retrying, and their links. */
+function poolView(slot: PoolSlot): PoolView {
+  return {
+    name: slot.entry.name,
+    balance: slot.entry.balance ?? 'round-robin',
+    urls: [...new Set([...slot.joined, ...slot.handles.keys()])],
+    linkOf: (url) => slot.pool.members[slot.joined.indexOf(url)],
+  };
+}
+
 /**
  * Connects every member of the configured teapots, splices their remote steps into the registry, and
  * publishes their routes through `publish`, now and whenever membership changes after boot (D15).
@@ -1843,7 +1858,7 @@ async function spliceRemoteScopes(
   logger: Logger,
   reserved: readonly ReservedPath[],
   publish: (routes: RouteDef[]) => void,
-): Promise<{ meshLinks: Closable[]; absent: string[] }> {
+): Promise<{ meshLinks: Closable[]; absent: string[]; view: MeshView }> {
   const absent: string[] = []; // names of teapots none of whose members connected within the boot budget
   const entries = poolEntries(mesh);
   const table = createRemoteTable(
@@ -1908,8 +1923,12 @@ async function spliceRemoteScopes(
   }
 
   if (absent.length) degradeUnproduced(ctx, registry, absent);
+  const view: MeshView = {
+    pools: () => slots.map(poolView),
+    degraded: () => [...ctx.degraded.keys()].filter((t) => !ctx.degraded.get(t)!.run),
+  };
 
-  return { meshLinks, absent };
+  return { meshLinks, absent, view };
 }
 
 /** Swaps provider/step runners by token — a value replaces the runner, a function becomes it. */
