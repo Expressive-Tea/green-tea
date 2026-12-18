@@ -43,7 +43,7 @@
         "npm:prettier@^3.9.6",
         "npm:reflect-metadata@0.2.2",
         "npm:rxjs@^7.8.2",
-        "npm:tsup@^8.5.1",
+        "npm:tsup@9",
         "npm:tsx@^4.23.5",
         "npm:typescript-eslint@^8.74.0",
         "npm:typescript@^5.5.0",
