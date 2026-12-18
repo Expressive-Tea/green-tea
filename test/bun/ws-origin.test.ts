@@ -38,7 +38,7 @@ function upgradeStatus(port: number, origin?: string): Promise<number> {
 }
 
 test('serveBun refuses a cross-site WebSocket upgrade', async () => {
-  const server = await serveBun(createApp({ modules: [M], cors: { origins: ['https://good.example'] } }), { port: 0 });
+  const server = await serveBun(createApp({ modules: [M], cors: { origins: ['https://good.example'] } }), { port: 0, hostname: '127.0.0.1' });
   try {
     expect(await upgradeStatus(server.port)).toBe(101);
     expect(await upgradeStatus(server.port, `http://127.0.0.1:${server.port}`)).toBe(101);

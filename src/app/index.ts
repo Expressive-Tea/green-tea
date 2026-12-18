@@ -43,7 +43,15 @@ import {
 import { buildHtmlTransformer, buildStaticResolver, normalizeStatic, type ViewsContext } from '../views';
 import { getArgs, getHandlerNeeds, resolveArgs } from '../params';
 import { buildOpenApi, type OpenApiInfo } from '../openapi';
-import { connectAppLink, isPermanentRefusal, type AppLink as Link, type RequestAbort } from '../mesh/link';
+import {
+  connectAppLink,
+  isPermanentRefusal,
+  missingFromManifest,
+  type AppLink as Link,
+  type RequestAbort,
+} from '../mesh/link';
+import { createPool, type BalanceStrategy, type Pool } from '../mesh/pool';
+import { nodeRequire } from '../node-require';
 import { tlsSocketCtor } from '../http/ws-adapter';
 import { Rooms } from '../rooms';
 import {
@@ -71,7 +79,7 @@ import {
   MESH_CONTROL_PATH,
 } from '../mesh/teapot';
 import type { MeshControl } from '../http';
-import type { RequestEnvelope, RouteEntry } from '../mesh/protocol';
+import type { Manifest, RequestEnvelope, RouteEntry } from '../mesh/protocol';
 import type { App, InspectLine, Explain, RoutePlan, MeshConfig } from './types';
 import { inspectRoute, buildGraphView, explainRoute } from './introspect';
 import { compilePattern, markRemoteRoute, normalizeRequestPath } from '../http/router';
@@ -1190,6 +1198,46 @@ function crossesNetworkInCleartext(url: string): boolean {
 /** One teapot entry of `MeshConfig.teapots`. */
 type Teapot = NonNullable<MeshConfig['teapots']>[number];
 
+/** A teapot entry resolved to its pool (#103): the name it is known by, and its members' urls. */
+interface PoolEntry {
+  name: string;
+  /** The members, or for `discover` the ones its last lookup found. */
+  urls: string[];
+  /** A url whose host is resolved to one member per address, again on an interval. */
+  discover?: string;
+  balance?: BalanceStrategy;
+  secret: string;
+  tls?: Teapot['tls'];
+}
+
+/** The members' urls of one entry: `url` is a pool of one. Exactly one of url, urls or discover. */
+function entryUrls(teapot: Teapot): string[] {
+  const label = teapot.name ? ` ('${teapot.name}')` : '';
+  const given = [teapot.url, teapot.urls, teapot.discover].filter((v) => v !== undefined).length;
+  if (given !== 1) throw new Error(`mesh: a teapot entry${label} needs exactly one of url, urls or discover`);
+  if (teapot.discover !== undefined) return [];
+  const urls = teapot.urls ?? [teapot.url!];
+  if (!urls.length) throw new Error(`mesh: a teapot entry${label} has an empty urls list`);
+  if (new Set(urls).size !== urls.length) throw new Error(`mesh: a teapot entry${label} lists the same url twice`);
+  return urls;
+}
+
+/**
+ * Resolves `MeshConfig.teapots` into pools. The name keys the remote table, the events and the
+ * logs, so two entries may not share one: the second would silently overwrite the first's routes.
+ */
+function poolEntries(mesh: MeshConfig | undefined): PoolEntry[] {
+  const seen = new Set<string>();
+
+  return (mesh?.teapots ?? []).map((teapot) => {
+    const urls = entryUrls(teapot);
+    const name = teapot.name ?? teapot.discover ?? urls[0]!;
+    if (seen.has(name)) throw new Error(`mesh: two teapot entries are named '${name}'; give each pool its own name`);
+    seen.add(name);
+    return { name, urls, discover: teapot.discover, balance: teapot.balance, secret: teapot.secret, tls: teapot.tls };
+  });
+}
+
 /**
  * A teapot's `tls` must be usable as given (#102): on `wss://`, where it means something, and with a
  * certificate and its key together, since either alone would just fail the handshake with a TLS error
@@ -1211,23 +1259,28 @@ function assertTeapotTls(url: string, tls: NonNullable<Teapot['tls']>): void {
  * opt in, and is still warned about it.
  */
 function assertTeapotTransport(mesh: MeshConfig | undefined, logger: Logger): void {
-  for (const { url, tls } of mesh?.teapots ?? []) {
-    if (tls) assertTeapotTls(url, tls);
+  for (const { urls, discover, tls } of poolEntries(mesh)) {
+    // A discovered member has the address of the host the url names, so the url is what to check.
+    for (const url of discover ? [discover] : urls) assertMemberTransport(mesh, logger, url, tls);
+  }
+}
 
-    if (!crossesNetworkInCleartext(url)) continue;
+function assertMemberTransport(mesh: MeshConfig | undefined, logger: Logger, url: string, tls: Teapot['tls']): void {
+  if (tls) assertTeapotTls(url, tls);
 
-    if (!mesh?.allowInsecure) {
-      throw new Error(
-        `mesh: ${url} is not encrypted, and the shared secret is sent in the handshake. Use wss://, ` +
-          'or set `mesh.allowInsecure: true` if the link already runs inside an encrypted network.',
-      );
-    }
+  if (!crossesNetworkInCleartext(url)) return;
 
-    logger.warn(
-      `mesh: ${url} is not encrypted, and the shared secret is sent in the handshake — ` +
-        'allowed by `mesh.allowInsecure`; make sure the network encrypts it.',
+  if (!mesh?.allowInsecure) {
+    throw new Error(
+      `mesh: ${url} is not encrypted, and the shared secret is sent in the handshake. Use wss://, ` +
+        'or set `mesh.allowInsecure: true` if the link already runs inside an encrypted network.',
     );
   }
+
+  logger.warn(
+    `mesh: ${url} is not encrypted, and the shared secret is sent in the handshake — ` +
+      'allowed by `mesh.allowInsecure`; make sure the network encrypts it.',
+  );
 }
 
 /** A route a teapot exported, and the teapot it came from. */
@@ -1302,8 +1355,8 @@ function assertRemoteRouteFits(accepted: RemoteRoute[], route: RemoteRoute): voi
     throw new Error(
       `mesh: ambiguous remote route '${showRoute(route)}' from ${route.url} conflicts with ` +
         `'${showRoute(owner)}' from ${owner.url} — ` +
-        'load balancing across teapots is not implemented yet, so green-tea will not choose one for you. ' +
-        'Export it from a single teapot.',
+        'two teapot entries export it, and green-tea will not choose between them. If they are copies of one ' +
+        'teapot, list their urls under one entry to balance calls across them; otherwise export it from a single teapot.',
     );
   }
 
@@ -1425,18 +1478,44 @@ function applyMembership(ctx: MembershipContext, url: string, routes: TeacupRemo
   ctx.bus.emit('mesh:routes', { name: url, url, added, removed });
 }
 
+/** One configured teapot at run time: its entry, the pool serving it, and which members joined or left. */
+interface PoolSlot {
+  entry: PoolEntry;
+  pool: Pool;
+  /** Urls of the members in the pool, in the order they joined (parallel to `pool.members`). */
+  joined: string[];
+  /** Whether the pool has served: registered at boot, or brought in by a late member. */
+  present: boolean;
+  /** What closes each member: its link, or the retry that will bring it in. */
+  handles: Map<string, Closable>;
+}
+
 /**
- * Opens a link to one teapot, wired so a returning manifest updates its routes and a link that
- * gives up for good removes them (D15). `holder.link` is filled in once the link exists, because
- * the callbacks need the link to rebuild its route proxies.
+ * The tls options for one member. A discovered member is dialled by address, so the certificate is
+ * checked against the host the discovery url names (SNI and identity), not the address.
  */
-function connectTeapot(ctx: MembershipContext, teapot: Teapot, holder: { link?: Link }): Promise<Link> {
+function memberTls(entry: PoolEntry): object | undefined {
+  if (!entry.tls) return undefined;
+  return entry.discover ? { ...entry.tls, servername: new URL(entry.discover).hostname } : entry.tls;
+}
+
+function addMember(slot: PoolSlot, url: string, link: Link): void {
+  slot.pool.add(link);
+  slot.joined.push(url);
+}
+
+/**
+ * Opens a link to one pool member, wired so a returning manifest updates the pool's routes, and a
+ * member that gives up for good leaves the rotation; the last one to go removes the routes (D15).
+ */
+function connectMember(ctx: MembershipContext, slot: PoolSlot, url: string): Promise<Link> {
   const { mesh, bus, logger } = ctx;
+  const { entry, pool } = slot;
 
   return connectAppLink({
-    url: teapot.url,
-    secret: teapot.secret,
-    Ctor: teapot.tls ? tlsSocketCtor(teapot.tls) : undefined,
+    url,
+    secret: entry.secret,
+    Ctor: entry.tls ? tlsSocketCtor(memberTls(entry)!) : undefined,
     timeoutMs: mesh.timeoutMs,
     heartbeatMs: mesh.heartbeatMs,
     reconnect: mesh.reconnect,
@@ -1444,13 +1523,70 @@ function connectTeapot(ctx: MembershipContext, teapot: Teapot, holder: { link?: 
     logger,
     bus,
     onReconnect: () => {
-      if (holder.link) applyMembership(ctx, teapot.url, buildAppRemote(holder.link).routes);
+      if (!slot.present) return; // still booting; registration reads the manifest itself
+      pool.refresh();
+      applyMembership(ctx, entry.name, buildAppRemote(pool).routes);
     },
-    onGone: () => {
-      logger.warn(`mesh: teapot ${teapot.url} is gone for good — its routes are removed and now answer 404.`);
-      applyMembership(ctx, teapot.url, []);
-    },
+    onGone: () => memberGone(ctx, slot, url),
   });
+}
+
+/** Takes a member out of its pool; what it alone exported goes with it. Returns whether it was in. */
+function leavePool(ctx: MembershipContext, slot: PoolSlot, url: string): boolean {
+  const at = slot.joined.indexOf(url);
+  if (at === -1) return false;
+  slot.pool.remove(at);
+  slot.joined.splice(at, 1);
+  applyMembership(ctx, slot.entry.name, slot.pool.members.length ? buildAppRemote(slot.pool).routes : []);
+  return true;
+}
+
+function memberGone(ctx: MembershipContext, slot: PoolSlot, url: string): void {
+  const { name } = slot.entry;
+  if (!leavePool(ctx, slot, url)) return;
+  const left = slot.pool.members.length;
+
+  if (left > 0) ctx.logger.warn(`mesh: ${url} is gone for good — teapot ${name} keeps serving from ${left} member(s).`);
+  else ctx.logger.warn(`mesh: teapot ${name} is gone for good — its routes are removed and now answer 404.`);
+}
+
+/** Two manifests export the same steps and routes, order aside. */
+function sameManifest(a: Manifest, b: Manifest): boolean {
+  const key = (m: Manifest) =>
+    JSON.stringify([[...m.steps].sort(), m.routes.map((r) => `${r.method} ${r.pattern} ${r.transport ?? ''}`).sort()]);
+  return key(a) === key(b);
+}
+
+/**
+ * A member that connected after boot joins its pool. The first member of a pool that missed boot
+ * brings the pool in, as a late teapot always has. Under `'refuse'` a later one must export every
+ * step the pool's graph was built on, or it is left out; under `'reconcile'` it joins with what it
+ * has (#106). Either way each call goes only to members that export what it calls.
+ */
+function joinPool(ctx: MembershipContext, slot: PoolSlot, url: string, link: Link): boolean {
+  const { pool, entry } = slot;
+
+  if (!slot.present) {
+    slot.present = true;
+    addMember(slot, url, link);
+    const { steps, routes } = buildAppRemote(pool);
+    adoptLateSteps(ctx, entry.name, steps);
+    applyMembership(ctx, entry.name, routes);
+    return true;
+  }
+
+  const missing = reconciles(ctx.mesh) ? [] : missingFromManifest(pool.manifest, link.manifest);
+
+  if (missing.length) {
+    ctx.logger.error(
+      `mesh: ${url} does not export ${missing.join(', ')}, which teapot ${entry.name} serves — not adding it to the pool.`,
+    );
+    return false;
+  }
+
+  addMember(slot, url, link);
+  applyMembership(ctx, entry.name, buildAppRemote(pool).routes);
+  return true;
 }
 
 /**
@@ -1537,17 +1673,18 @@ function lateBounds(mesh: MeshConfig): { initial: number; max: number } | undefi
 }
 
 /**
- * Keeps trying a teapot that missed the boot budget, with the reconnect backoff (D15, rule 1). When
- * it connects, its routes join the remote table; its steps do not, because the graph was validated
- * at boot without them. A permanent refusal stops the retries. The handle's `close()` stops them too,
- * and closes the link if one came up, so shutdown never leaves a retry behind.
+ * Keeps trying a pool member that missed the boot budget, with the reconnect backoff (D15, rule 1).
+ * When it connects it joins its pool (see {@link joinPool}). A permanent refusal stops the retries.
+ * The handle's `close()` stops them too, and closes the link if one came up, so shutdown never
+ * leaves a retry behind.
  */
-function retryLateTeapot(
+function retryLateMember(
   ctx: MembershipContext,
-  teapot: Teapot,
+  slot: PoolSlot,
+  url: string,
   bounds: { initial: number; max: number },
 ): { close: () => void } {
-  const holder: { link?: Link } = {};
+  let link: Link | undefined;
   let stopped = false;
   let attempt = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1560,19 +1697,14 @@ function retryLateTeapot(
 
   const tryOnce = async (): Promise<void> => {
     try {
-      const link = await connectTeapot(ctx, teapot, holder);
+      link = await connectMember(ctx, slot, url);
       if (stopped) return link.close();
-      holder.link = link;
-      const { steps, routes } = buildAppRemote(link);
-      adoptLateSteps(ctx, teapot.url, steps);
-      applyMembership(ctx, teapot.url, routes);
+      if (!joinPool(ctx, slot, url, link)) link.close();
     } catch (error) {
       if (stopped) return;
 
       if (isPermanentRefusal(error)) {
-        ctx.logger.error(
-          `mesh: teapot ${teapot.url} refused this peer — no longer retrying it (${(error as Error).message})`,
-        );
+        ctx.logger.error(`mesh: teapot ${url} refused this peer — no longer retrying it (${(error as Error).message})`);
         return;
       }
 
@@ -1586,14 +1718,123 @@ function retryLateTeapot(
     close: () => {
       stopped = true;
       clearTimeout(timer);
-      holder.link?.close();
+      link?.close();
     },
   };
 }
 
+const reconciles = (mesh: MeshConfig): boolean => mesh.onManifestChange === 'reconcile';
+
 /**
- * Connects the configured teapots, splices their remote steps into the registry, and publishes their
- * routes through `publish`, now and whenever membership changes after boot (D15).
+ * Under `'refuse'` boot fails when the members of one pool disagree: that is a deploy in progress
+ * or a misconfiguration, and `'reconcile'` is the opt-in for serving through it (#106).
+ */
+function assertPoolAgrees(mesh: MeshConfig, slot: PoolSlot): void {
+  if (reconciles(mesh)) return;
+  const [first, ...rest] = slot.pool.members;
+
+  for (const [i, member] of rest.entries()) {
+    if (sameManifest(first!.manifest, member.manifest)) continue;
+    throw new Error(
+      `mesh: the members of teapot ${slot.entry.name} export different steps or routes: ${slot.joined[0]} and ` +
+        `${slot.joined[i + 1]}. Every member of a pool must export the same thing, unless ` +
+        "onManifestChange is 'reconcile'.",
+    );
+  }
+}
+
+/** The member urls `discover` names now: one per address of its host, with its scheme, port and path. */
+async function resolveMembers(discover: string): Promise<string[]> {
+  const url = new URL(discover);
+  const dns = nodeRequire<typeof import('dns')>('dns');
+  const found = await dns.promises.lookup(url.hostname.replace(/^\[|\]$/g, ''), { all: true });
+
+  return [
+    ...new Set(
+      found.map(({ address, family }) => {
+        const member = new URL(discover);
+        member.hostname = family === 6 ? `[${address}]` : address;
+        return member.toString();
+      }),
+    ),
+  ].sort();
+}
+
+/** The first lookup of a `discover` entry. A failure starts the pool absent; the watch tries again. */
+async function discoverAtBoot(logger: Logger, slot: PoolSlot): Promise<void> {
+  const { discover, name } = slot.entry;
+  if (!discover) return;
+
+  try {
+    slot.entry.urls = await resolveMembers(discover);
+  } catch (error) {
+    logger.warn(`mesh: could not resolve ${discover} for teapot ${name} (${(error as Error).message}) — trying again`);
+  }
+}
+
+/** A member DNS no longer lists leaves the pool: its link or retry closes, and it takes no more calls. */
+function dropMember(ctx: MembershipContext, slot: PoolSlot, url: string): void {
+  slot.handles.get(url)?.close();
+  slot.handles.delete(url);
+  if (leavePool(ctx, slot, url)) ctx.logger.info(`mesh: ${url} left teapot ${slot.entry.name}: DNS no longer lists it`);
+}
+
+/**
+ * Resolves a `discover` entry again every `discoveryIntervalMs` (#103): a new address connects
+ * and joins as a late member does, one that went away leaves. A failed lookup changes nothing, so a
+ * resolver hiccup does not empty a pool that is serving.
+ */
+function watchDiscovery(ctx: MembershipContext, slot: PoolSlot): Closable {
+  // New members connect even with `reconnect: false`; that switch is about links that dropped.
+  const bounds = lateBounds(ctx.mesh) ?? { initial: 500, max: 30_000 };
+
+  const refresh = async (): Promise<void> => {
+    let urls: string[];
+
+    try {
+      urls = await resolveMembers(slot.entry.discover!);
+    } catch (error) {
+      ctx.logger.warn(
+        `mesh: could not resolve ${slot.entry.discover} (${(error as Error).message}) — keeping its members`,
+      );
+      return;
+    }
+
+    for (const url of urls) if (!slot.handles.has(url)) slot.handles.set(url, retryLateMember(ctx, slot, url, bounds));
+    for (const url of [...slot.handles.keys()]) if (!urls.includes(url)) dropMember(ctx, slot, url);
+  };
+
+  const timer = setInterval(() => void refresh(), ctx.mesh.discoveryIntervalMs ?? 30_000);
+  timer.unref?.();
+  return { close: () => clearInterval(timer) };
+}
+
+/** Registers a pool that connected at boot, or records it as absent. */
+function registerPool(ctx: MembershipContext, registry: Registry, slot: PoolSlot, absent: string[]): void {
+  const { entry, pool } = slot;
+
+  if (!pool.members.length) {
+    absent.push(entry.name);
+    ctx.waiting.add(entry.name);
+    return;
+  }
+
+  slot.present = true;
+  assertPoolAgrees(ctx.mesh, slot);
+  const { steps, routes } = buildAppRemote(pool);
+  const origin = `mesh:${entry.name}`;
+
+  for (const step of steps) {
+    registry.stepNodes.push({ name: step.name, needs: [], provides: [step.name], origin });
+    registry.setRunner(step.name, step.run);
+  }
+
+  ctx.table.set(entry.name, routes, true);
+}
+
+/**
+ * Connects every member of the configured teapots, splices their remote steps into the registry, and
+ * publishes their routes through `publish`, now and whenever membership changes after boot (D15).
  */
 async function spliceRemoteScopes(
   mesh: MeshConfig,
@@ -1603,24 +1844,33 @@ async function spliceRemoteScopes(
   reserved: readonly ReservedPath[],
   publish: (routes: RouteDef[]) => void,
 ): Promise<{ meshLinks: Closable[]; absent: string[] }> {
-  const meshLinks: Closable[] = [];
-  const absent: string[] = []; // urls of teapots that never connected within the boot budget
-  const teapots = mesh.teapots ?? [];
+  const absent: string[] = []; // names of teapots none of whose members connected within the boot budget
+  const entries = poolEntries(mesh);
   const table = createRemoteTable(
-    teapots.map((teapot) => teapot.url),
+    entries.map((entry) => entry.name),
     registry,
     logger,
     reserved,
     publish,
   );
   const ctx: MembershipContext = { mesh, bus, logger, table, degraded: new Map(), waiting: new Set() };
+  const slots: PoolSlot[] = entries.map((entry) => ({
+    entry,
+    pool: createPool(entry.name, entry.balance),
+    joined: [],
+    present: false,
+    handles: new Map(),
+  }));
+  // Closing a slot closes every member it has a handle on, joined or still retrying.
+  const meshLinks: Closable[] = slots.map((slot) => ({ close: () => closeLinks([...slot.handles.values()]) }));
+  await Promise.all(slots.map((slot) => discoverAtBoot(logger, slot)));
+  const members = slots.flatMap((slot) => slot.entry.urls.map((url) => ({ slot, url })));
 
-  // All teapots connect at once, so N absent ones cost one boot budget rather than N (#95). A refusal
-  // still fails the boot immediately; the attempts still running are closed as they land, since
-  // nothing else will ever hold their links.
-  const holders = teapots.map((): { link?: Link } => ({}));
-  const attempts = teapots.map((teapot, i) =>
-    connectUntilDeadline(mesh, bus, logger, teapot.url, () => connectTeapot(ctx, teapot, holders[i]!)),
+  // Every member connects at once, so N absent ones cost one boot budget rather than N (#95). A
+  // refusal still fails the boot immediately; the attempts still running are closed as they land,
+  // since nothing else will ever hold their links.
+  const attempts = members.map(({ slot, url }) =>
+    connectUntilDeadline(mesh, bus, logger, url, () => connectMember(ctx, slot, url)),
   );
   let links: (Link | undefined)[];
 
@@ -1635,33 +1885,23 @@ async function spliceRemoteScopes(
     throw err;
   }
 
-  // Registration walks the config order, not arrival order, so the graph is the same on every boot.
-  meshLinks.push(...links.filter((link): link is Link => link !== undefined));
-
   try {
-    for (const [i, teapot] of teapots.entries()) {
+    // Config order, not arrival order, so the graph and the rotation are the same on every boot.
+    for (const [i, { slot, url }] of members.entries()) {
       const link = links[i];
-      const holder = holders[i]!;
 
-      if (!link) {
-        absent.push(teapot.url);
-        ctx.waiting.add(teapot.url);
-        const bounds = lateBounds(mesh);
-        if (bounds) meshLinks.push(retryLateTeapot(ctx, teapot, bounds));
+      if (link) {
+        addMember(slot, url, link);
+        slot.handles.set(url, link);
         continue;
       }
 
-      holder.link = link;
-      const { steps, routes } = buildAppRemote(link);
-      const origin = `mesh:${teapot.url}`;
-
-      for (const step of steps) {
-        registry.stepNodes.push({ name: step.name, needs: [], provides: [step.name], origin });
-        registry.setRunner(step.name, step.run);
-      }
-
-      table.set(teapot.url, routes, true);
+      const bounds = lateBounds(mesh);
+      if (bounds) slot.handles.set(url, retryLateMember(ctx, slot, url, bounds));
     }
+
+    for (const slot of slots) registerPool(ctx, registry, slot, absent);
+    for (const slot of slots) if (slot.entry.discover) meshLinks.push(watchDiscovery(ctx, slot));
   } catch (err) {
     closeLinks(meshLinks);
     throw err;

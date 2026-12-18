@@ -42,7 +42,7 @@ class M {}
 
 test('serveBun: HTTP + WebSocket round-trip', async () => {
   const app = createApp({ modules: [M] });
-  const server = await serveBun(app, { port: 0 });
+  const server = await serveBun(app, { port: 0, hostname: '127.0.0.1' });
   const port = server.port;
   try {
     const httpRes = await fetch(`http://127.0.0.1:${port}/rt/hello`);
@@ -67,7 +67,7 @@ test('serveBun: HTTP + WebSocket round-trip', async () => {
 // #104: a malformed escape in a param segment used to reject out of the matcher and close 1011.
 test('serveBun: a malformed upgrade path closes 1008 and the server keeps serving', async () => {
   const app = createApp({ modules: [M] });
-  const server = await serveBun(app, { port: 0 });
+  const server = await serveBun(app, { port: 0, hostname: '127.0.0.1' });
   const port = server.port;
   try {
     const ws = new WebSocket(`ws://127.0.0.1:${port}/rt/room/%E0%A4%A`);
@@ -109,7 +109,7 @@ const [bunMajor, bunMinor] = Bun.version.split('.').map(Number);
 const OVERSIZE_CLOSE = bunMajor > 1 || (bunMajor === 1 && bunMinor >= 4) ? 1009 : 1006;
 test('serveBun: ws message size and inbound queue limits', async () => {
   const app = createApp({ modules: [M], limits: { maxWsMessageBytes: 1024, maxWsQueue: 4 } });
-  const server = await serveBun(app, { port: 0 });
+  const server = await serveBun(app, { port: 0, hostname: '127.0.0.1' });
   const port = server.port;
   try {
     const atLimit = await exchange(port, '/rt/echo', ['a'.repeat(1024)], 300);
@@ -127,7 +127,7 @@ test('serveBun: ws message size and inbound queue limits', async () => {
 
 test('serveBun: ws message size default is 1 MiB', async () => {
   const app = createApp({ modules: [M] });
-  const server = await serveBun(app, { port: 0 });
+  const server = await serveBun(app, { port: 0, hostname: '127.0.0.1' });
   const port = server.port;
   try {
     const atLimit = await exchange(port, '/rt/echo', ['a'.repeat(1_048_576)], 500);
@@ -157,7 +157,7 @@ test('serveBun: /__mesh__/control without a control channel closes 1008; a route
   );
 
   const app = createApp({ modules: [M] });
-  const server = await serveBun(app, { port: 0 });
+  const server = await serveBun(app, { port: 0, hostname: '127.0.0.1' });
   try {
     expect((await exchange(server.port, '/__mesh__/control', [])).close).toEqual({
       code: 1008,

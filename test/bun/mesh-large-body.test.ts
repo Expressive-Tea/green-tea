@@ -41,7 +41,7 @@ class TeapotModule {}
 class TeacupModule {}
 
 async function serve(app: ReturnType<typeof createApp>) {
-  const server = await serveBun(app, { port: 0 });
+  const server = await serveBun(app, { port: 0, hostname: '127.0.0.1' });
   return { server, port: server.port };
 }
 

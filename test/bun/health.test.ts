@@ -58,7 +58,7 @@ test('CARD-17 T1: /__ready__ 503 booting while a slow provider boots, /__live__ 
 test('CARD-17 T2: serveBun, booted with nothing degraded → 200 ok', async () => {
   @Module({ mountpoint: '/', controllers: [Ctl] })
   class M {}
-  const server = await serveBun(createApp({ modules: [M], health: true, logger: quiet }), { port: 0 });
+  const server = await serveBun(createApp({ modules: [M], health: true, logger: quiet }), { port: 0, hostname: '127.0.0.1' });
   try {
     const base = `http://127.0.0.1:${server.port}`;
     expect(await probe(await fetch(`${base}/__ready__`))).toEqual({ status: 200, body: { status: 'ok' } });
@@ -77,7 +77,7 @@ test('CARD-17 T3: serveBun, an optional provider failed → 200 degraded, no nam
   }
   @Module({ mountpoint: '/', controllers: [Ctl], providers: [X] })
   class D {}
-  const server = await serveBun(createApp({ modules: [D], health: true, logger: quiet }), { port: 0 });
+  const server = await serveBun(createApp({ modules: [D], health: true, logger: quiet }), { port: 0, hostname: '127.0.0.1' });
   try {
     expect(await probe(await fetch(`http://127.0.0.1:${server.port}/__ready__`))).toEqual({
       status: 200,

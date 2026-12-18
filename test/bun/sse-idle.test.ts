@@ -34,7 +34,7 @@ class Ctl {
 class M {}
 
 test('serveBun keeps a quiet SSE stream open past Bun idleTimeout (#71)', async () => {
-  const server = await serveBun(createApp({ modules: [M] }), { port: 0, idleTimeout: 2 } as never);
+  const server = await serveBun(createApp({ modules: [M] }), { port: 0, hostname: '127.0.0.1', idleTimeout: 2 } as never);
   try {
     const res = await fetch(`http://127.0.0.1:${server.port}/quiet`, { headers: { accept: 'text/event-stream' } });
     const text = await res.text();
@@ -49,7 +49,7 @@ test('serveBun keeps a quiet SSE stream open past Bun idleTimeout (#71)', async 
 // idle stream never resolved. Node flushes the head itself; Deno sends it at once.
 for (const path of ['/idle', '/idle-ndjson']) {
   test(`serveBun answers the head of an idle stream before its first event: ${path} (#127)`, async () => {
-    const server = await serveBun(createApp({ modules: [M] }), { port: 0 });
+    const server = await serveBun(createApp({ modules: [M] }), { port: 0, hostname: '127.0.0.1' });
     const ac = new AbortController();
     try {
       const res = await Promise.race([

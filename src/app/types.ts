@@ -157,9 +157,25 @@ export interface MeshConfig {
    * `TlsOptions` is frozen until stable and does not declare `requestCert` or `rejectUnauthorized`;
    * `listen()` passes them to `node:https` as given, so write the object `as TlsOptions` for now.
    * The client goes through the `ws` peer dependency, on every runtime, so it must be installed.
+   *
+   * `urls` instead of `url` makes the entry a pool (#103): one logical teapot served by several
+   * members, which must all export the same steps and routes. Each call goes to the next member that
+   * is connected, round robin; a member that is down is skipped. `name` labels the teapot in logs
+   * and `mesh:*` events, and defaults to the first url. Every member shares `secret` and `tls`.
+   *
+   * `discover` instead finds the members in DNS: its host is resolved to one member per address
+   * (A/AAAA, such as a Kubernetes headless service), with the url's scheme, port and path, and
+   * resolved again every `discoveryIntervalMs`. With `tls`, the certificate is checked against
+   * the host the url names. `balance` picks the member for each call: `'round-robin'` (default)
+   * or `'least-inflight'`, the member with the fewest calls waiting. A GET or HEAD route whose
+   * member dropped mid-call is retried once on another member; nothing else is retried.
    */
   teapots?: Array<{
-    url: string;
+    name?: string;
+    url?: string;
+    urls?: string[];
+    discover?: string;
+    balance?: 'round-robin' | 'least-inflight';
     secret: string;
     tls?: {
       cert?: string | Uint8Array;
@@ -167,6 +183,8 @@ export interface MeshConfig {
       ca?: string | Uint8Array | Array<string | Uint8Array>;
     };
   }>;
+  /** How often a `discover` entry is resolved again (default: 30s). */
+  discoveryIntervalMs?: number;
   /** How long an RPC may wait for its teapot before failing with 504 (default: 30s). */
   timeoutMs?: number;
   /**
@@ -204,13 +222,18 @@ export interface MeshConfig {
    *
    * `'refuse'` hangs up on that session and keeps retrying — a partial deploy may still restore it.
    * Serving against a manifest that no longer backs the graph would surface as a 500 that looks
-   * like application code. A future `'reconcile'` will rebuild the graph instead; it is named here
-   * rather than left implicit so that arriving is additive rather than a change of default.
+   * like application code.
    *
-   * Only steps count. Routes are not part of the graph, so a returning teapot's routes replace its
+   * `'reconcile'` (#106) takes the manifest as it is, which is what a rolling deploy of a pool
+   * needs: members may export different steps and routes, at boot and after it, and each step and
+   * route is sent only to the members that export it. A step no member exports answers 503 until one
+   * does; a route no member exports answers 404. The graph stays as boot built it, so a step that
+   * appears only after boot is not added.
+   *
+   * Under `'refuse'` only steps count. Routes are not part of the graph, so a returning teapot's routes replace its
    * old ones: a route it added is served, one it dropped answers `404` (D15).
    */
-  onManifestChange?: 'refuse';
+  onManifestChange?: 'refuse' | 'reconcile';
   /**
    * How long boot keeps trying to reach a teapot before giving up on it (default: `timeoutMs`,
    * so 30s). Attempts use the same backoff as reconnection.

@@ -5,14 +5,14 @@
       "id": "M01-two-teapots-same-route",
       "error": {
         "name": "Error",
-        "message": "mesh: ambiguous remote route 'GET /api/dup/ping' from <teapot2> conflicts with 'GET /api/dup/ping' from <teapot1> — load balancing across teapots is not implemented yet, so green-tea will not choose one for you. Export it from a single teapot."
+        "message": "mesh: ambiguous remote route 'GET /api/dup/ping' from <teapot2> conflicts with 'GET /api/dup/ping' from <teapot1> — two teapot entries export it, and green-tea will not choose between them. If they are copies of one teapot, list their urls under one entry to balance calls across them; otherwise export it from a single teapot."
       }
     },
     {
       "id": "M02-two-teapots-same-shape",
       "error": {
         "name": "Error",
-        "message": "mesh: ambiguous remote route 'GET /api/shape/:name' from <teapot2> conflicts with 'GET /api/shape/:id' from <teapot1> — load balancing across teapots is not implemented yet, so green-tea will not choose one for you. Export it from a single teapot."
+        "message": "mesh: ambiguous remote route 'GET /api/shape/:name' from <teapot2> conflicts with 'GET /api/shape/:id' from <teapot1> — two teapot entries export it, and green-tea will not choose between them. If they are copies of one teapot, list their urls under one entry to balance calls across them; otherwise export it from a single teapot."
       }
     },
     {

@@ -584,7 +584,7 @@ export interface Manifest {
 }
 
 // @public
-export type ManifestPolicy = 'refuse';
+export type ManifestPolicy = 'refuse' | 'reconcile';
 
 // @public
 export const MESH_CONTROL_PATH = "/__mesh__/control";
@@ -593,9 +593,10 @@ export const MESH_CONTROL_PATH = "/__mesh__/control";
 export interface MeshConfig {
     allowInsecure?: boolean;
     bootTimeoutMs?: number;
+    discoveryIntervalMs?: number;
     heartbeatMs?: number;
     maxInflightPerPeer?: number;
-    onManifestChange?: 'refuse';
+    onManifestChange?: 'refuse' | 'reconcile';
     reconnect?: boolean | {
         initialDelayMs?: number;
         maxDelayMs?: number;
@@ -603,7 +604,11 @@ export interface MeshConfig {
     secret?: string;
     secrets?: Record<string, string | string[]>;
     teapots?: Array<{
-        url: string;
+        name?: string;
+        url?: string;
+        urls?: string[];
+        discover?: string;
+        balance?: 'round-robin' | 'least-inflight';
         secret: string;
         tls?: {
             cert?: string | Uint8Array;

@@ -26,6 +26,21 @@ export type RequestAbort = AbortSignal | ServerResponse | DenoRequestAbort;
 
 export interface AppLink extends Link {
   rpc(kind: 'scope' | 'route', name: string, ctx: RequestEnvelope, abort?: RequestAbort): Promise<unknown>;
+  /** Whether a session is adopted right now, so an RPC would go out instead of answering 503. */
+  up(): boolean;
+  /** RPCs sent and not yet settled, which `least-inflight` balancing reads (#104). */
+  inflight(): number;
+}
+
+/**
+ * Marks the 503 of a call that was sent and then cut off by its session ending. Such a call may
+ * have run on the teapot, so a pool retries it on another member only when it is a GET or HEAD
+ * route (#105). A call refused before it was sent carries no mark and is always safe to retry.
+ */
+export const MESH_CALL_DROPPED = Symbol('mesh.callDropped');
+
+export function wasDropped(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && MESH_CALL_DROPPED in error;
 }
 
 /**
@@ -44,14 +59,14 @@ export interface ReconnectOptions {
 /**
  * What to do when a reconnecting teapot answers with a manifest that no longer backs the graph.
  *
- * Only `'refuse'` exists. It is a named strategy rather than implicit behaviour so that hot graph
- * reconciliation can arrive later as `'reconcile'` *additively* — peers run on separate deploy
- * cadences, and silently changing what the default means is the worst kind of breaking change.
+ * `'refuse'` (default) hangs up on that session and keeps retrying. `'reconcile'` (#106) takes the
+ * manifest as it is: a pool routes each step and route only to the members that export it, and a
+ * step no member exports answers 503 until one does. The graph itself stays as boot built it.
  *
  * @experimental Part of the mesh, which needs `createApp({ experimental: true })`: outside the
  * API freeze, so it may change in any release.
  */
-export type ManifestPolicy = 'refuse';
+export type ManifestPolicy = 'refuse' | 'reconcile';
 
 /**
  * A connection failure the peer decided, rather than one the network caused.
@@ -217,7 +232,7 @@ function rejectAllPending(
     releasePending(entry);
     // A call cut off mid-request by the session ending is an RPC failure like any other (#97).
     obs?.bus?.emit('mesh:rpc:error', { ...rpcEvent(entry, obs.url), status: 503, error: new Error(reason) });
-    const error = new HttpError(503, reason, undefined, headers);
+    const error = Object.assign(new HttpError(503, reason, undefined, headers), { [MESH_CALL_DROPPED]: true });
     if (entry.stream) entry.stream.end(error);
     else entry.reject(error);
   }
@@ -664,15 +679,20 @@ function refuseSession(
   return fingerprint;
 }
 
-/** A session was adopted. When it is a returning one: keep the boot steps, take its routes (D15), and tell the caller. */
+/**
+ * A session was adopted. When it is a returning one: take its routes (D15), and its steps too under
+ * `'reconcile'`, which is what lets a pool stop sending a step to a member that dropped it (#106).
+ * Under `'refuse'` the boot steps stay, since the session was only adopted because it has them.
+ */
 function reconnected(
   returning: boolean,
   link: Link,
   returned: Manifest,
   onReconnect: ((manifest: Manifest) => void) | undefined,
+  reconciles: boolean,
 ): void {
   if (!returning) return;
-  link.manifest = { steps: link.manifest.steps, routes: returned.routes };
+  link.manifest = { steps: reconciles ? returned.steps : link.manifest.steps, routes: returned.routes };
   onReconnect?.(link.manifest);
 }
 
@@ -740,6 +760,7 @@ export function connectAppLink(args: Parameters<typeof connectLink>[0]): Promise
   const obs = { bus: args.bus, url: args.url }; // one per link, not one per RPC
   const sweep: ClientSweep = { pending, state, obs, timer: undefined };
   const giveUp = (): void => stopForGood(state, args.onGone);
+  const reconciles = args.onManifestChange === 'reconcile';
 
   const link: AppLink = {
     // replaced with the real manifest before this object escapes. A reconnect keeps the boot
@@ -747,6 +768,9 @@ export function connectAppLink(args: Parameters<typeof connectLink>[0]): Promise
     manifest: { steps: [], routes: [] },
     rpc: (kind, name, ctx, signal) =>
       sendRpc(state.socket, pending, String(counter++), kind, name, ctx, timeoutMs, downHeaders, obs, signal, sweep),
+    // The same test `sendRpc` makes, so a member picked as up does not answer "down" in the same tick.
+    up: () => !state.closed && state.socket?.isOpen === true,
+    inflight: () => pending.size,
     close: () => {
       // Terminal, by contract. `closeLinks` runs on shutdown, and a link that reconnected after
       // the application hung up would leave a process that cannot exit.
@@ -798,7 +822,7 @@ export function connectAppLink(args: Parameters<typeof connectLink>[0]): Promise
 
   /** Adopt an established session, or refuse it when its manifest no longer backs the graph. */
   const adopt = (session: Session): boolean => {
-    const missing = missingFromManifest(link.manifest, session.manifest);
+    const missing = reconciles ? [] : missingFromManifest(link.manifest, session.manifest);
 
     if (missing.length > 0) {
       refusalLogged = refuseSession(session, missing, refusalLogged, args.url, args.logger);
@@ -810,7 +834,7 @@ export function connectAppLink(args: Parameters<typeof connectLink>[0]): Promise
     const returning = adopted;
     adopted = true;
     args.bus?.emit('mesh:connect', { name: args.url, url: args.url });
-    reconnected(returning, link, session.manifest, args.onReconnect);
+    reconnected(returning, link, session.manifest, args.onReconnect, reconciles);
 
     return true;
   };
