@@ -102,7 +102,10 @@ export const MESH_SCRIPT = `
     var s = document.createElement('span');
     s.innerHTML = '<i class="sw" style="background:var(--panel);border-color:' + teapotColor(t) + '"></i>' + (t === 'degraded' ? 'degraded' : 'teapot ' + t.replace(/[<>&"]/g, ''));
     document.getElementById('legend').appendChild(s);
-  });`;
+  });
+  // The teapot chips can wrap the legend onto a second line, and #cy sits under the bar, so the
+  // first layout row was drawn behind it. Start the canvas below the bar instead.
+  document.getElementById('cy').style.top = document.getElementById('bar').offsetHeight + 'px';`;
 export const MESH_STYLE = `
       { selector: 'node[tcolor]', style: { 'border-color': 'data(tcolor)', 'border-width': 2.5 } },
       { selector: 'node[teapot = "degraded"]', style: { 'border-style': 'dashed' } },`;
