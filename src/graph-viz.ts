@@ -87,7 +87,7 @@ const BRAND_LOGO =
  * remote nodes, so the page of an app without mesh is byte-for-byte what it was.
  */
 export const MESH_SCRIPT = `
-  var TEAPOT_COLORS = ['#e8590c', '#0ca678', '#d6336c', '#1c7ed6', '#f59f00', '#7048e8'], teapots = [];
+  var TEAPOT_COLORS = ['#e8590c', '#d6336c', '#1c7ed6', '#f59f00', '#7048e8', '#0ca678'], teapots = [];
   var teapotColor = function (t) {
     if (t === 'degraded') return '#8b949e';
     if (teapots.indexOf(t) < 0) teapots.push(t);
