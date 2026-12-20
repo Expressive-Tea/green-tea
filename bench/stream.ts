@@ -18,7 +18,7 @@
  *   AB_BASE=/tmp/base npm run bench:stream
  *
  * Env: `AB_BASE` (required), `AB_RUNTIME` (node | deno | bun), `AB_ROUNDS` (5), `AB_DURATION` (10),
- * `AB_HELD` (1000), `AB_OUT` (bench/stream-results.json).
+ * `AB_HELD` (500), `AB_OUT` (bench/stream-results.json).
  */
 import http from 'http';
 import { writeFileSync } from 'fs';
@@ -26,7 +26,9 @@ import { log, order, row, start, table } from './ab';
 
 const ROUNDS = Number(process.env.AB_ROUNDS ?? 5);
 const DURATION = Number(process.env.AB_DURATION ?? 10);
-const HELD = Number(process.env.AB_HELD ?? 1000);
+// Under the Node adapter's default `limits.maxConnections` (1000), which also has to admit the
+// `/stats` reads, and under a container's usual 1024 open files: the point is the default app.
+const HELD = Number(process.env.AB_HELD ?? 500);
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
