@@ -44,7 +44,15 @@ const stats = async (port: number): Promise<Stats> =>
 function open(port: number, path: string): Promise<{ res: http.IncomingMessage; close: () => void }> {
   return new Promise((resolve, reject) => {
     let closing = false;
+    // A stream that never sends its response head (Bun before #127, on an idle source) would
+    // otherwise leave the run waiting forever with nothing in the log.
+    const t = setTimeout(() => {
+      closing = true;
+      req.destroy();
+      reject(new Error(`${path}: no response head in 10 s`));
+    }, 10_000);
     const req = http.get({ host: '127.0.0.1', port, path, agent: false }, (res) => {
+      clearTimeout(t);
       if (res.statusCode !== 200) reject(new Error(`${path}: ${res.statusCode}`));
       resolve({
         res,
