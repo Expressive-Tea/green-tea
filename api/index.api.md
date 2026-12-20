@@ -603,6 +603,7 @@ export interface MeshConfig {
     };
     secret?: string;
     secrets?: Record<string, string | string[]>;
+    status?: boolean;
     teapots?: Array<{
         name?: string;
         url?: string;

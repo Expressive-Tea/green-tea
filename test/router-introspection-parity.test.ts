@@ -27,7 +27,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { createApp, Provider, Step, Route, Get, Delete, Sse, Ws, Module, needs, param, toMermaid } from '../src/index';
 import type { App } from '../src/app/types';
 import type { Logger } from '../src/logger';
-import { graphHtml } from '../src/graph-viz';
+import { graphHtml, MESH_SCRIPT, MESH_STYLE } from '../src/graph-viz';
 
 /** Counts every call into the router's lookup entry points, the only functions that build or read the index. */
 const lookups = vi.hoisted(() => ({ calls: 0 }));
@@ -141,8 +141,15 @@ function introspect(app: App) {
 }
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
-// The ed47836 capture predates SRI on the graph page (#83); drop those attributes so it still pins the rest.
-const htmlSha256 = (html: string) => sha256(html.replace(/ integrity="[^"]*" crossorigin="anonymous"/g, ''));
+// The ed47836 capture predates SRI on the graph page (#83) and the teapot colours a graph with remote
+// nodes gets (#109); drop both so it still pins the rest.
+const htmlSha256 = (html: string) =>
+  sha256(
+    html
+      .replace(/ integrity="[^"]*" crossorigin="anonymous"/g, '')
+      .replace(MESH_SCRIPT, '')
+      .replace(MESH_STYLE, ''),
+  );
 
 interface DevSeen {
   graphHtml: { status: number; type: string | null; sha256: string };

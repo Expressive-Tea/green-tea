@@ -183,6 +183,14 @@ export interface MeshConfig {
       ca?: string | Uint8Array | Array<string | Uint8Array>;
     };
   }>;
+  /**
+   * Dev only: serve `GET /__mesh__/status` (#109), like `devGraph` serves `/__graph__`. It shows each
+   * teapot entry with its members (link up or down, calls in flight, p50/p99 of the last 256 answered
+   * calls), the steps and routes it exports, the tokens served degraded, and on a teapot the connected
+   * teacups by identity. HTML, or JSON with `Accept: application/json`. It exposes the mesh's
+   * topology unauthenticated, so leave it off in production; `mesh:*` events are what to collect there.
+   */
+  status?: boolean;
   /** How often a `discover` entry is resolved again (default: 30s). */
   discoveryIntervalMs?: number;
   /** How long an RPC may wait for its teapot before failing with 504 (default: 30s). */
