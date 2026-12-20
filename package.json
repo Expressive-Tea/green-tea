@@ -108,6 +108,8 @@
     "bench": "tsx bench/run.ts",
     "bench:compare": "tsx bench/compare.ts",
     "bench:lookup": "tsx bench/lookup.ts",
+    "bench:boot": "tsx bench/boot.ts",
+    "bench:stream": "tsx bench/stream.ts",
     "soak": "tsx --tsconfig bench/tsconfig.json scripts/soak.mts",
     "parity:mutants": "tsx test/router-parity/mutants.ts",
     "prepublishOnly": "npm run lint && npm run complexity:check && npm run typecheck && npm test && npm run build",

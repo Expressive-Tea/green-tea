@@ -363,10 +363,15 @@ measurement.
   200-route cases for this reason. Settling route ranking when the table is built rather than per
   request is worth nothing at six routes, +3.4% at fifty, and **+12% to +14.9% at two hundred**,
   across twelve rounds without a crossing sample.
-- **Boot time is absent.** Independent providers began booting concurrently in `26.9`: three
-  providers with no edges and 200 ms of work each went from 616 ms to 210 ms. No table here shows it.
-- **Streaming is absent.** Every scenario is a buffered response. SSE framing, the encoder's
-  per-item work, and the stream lifecycle events are not exercised.
+- **Boot time is absent from these tables.** Independent providers began booting concurrently in
+  `26.9`: three providers with no edges and 200 ms of work each went from 616 ms to 210 ms. No table
+  here shows it; `npm run bench:boot` (base against head, like `bench:compare`) measures
+  `createApp()` to the first answered request with 3, 10 and 30 independent providers of 50 ms,
+  and 30 of 0 ms for the framework's own boot cost.
+- **Streaming is absent from these tables.** Every scenario here is a buffered response.
+  `bench:compare` has finite SSE cases as req/s; `npm run bench:stream` measures events/s down one
+  connection, memory per held idle connection, and what a client that stops reading costs the server
+  (events produced, RSS growth). Not covered by either: ndjson, gzip streams beyond req/s, WebSocket.
 - **The cross-framework tables are Node-only**, and they load green-tea from `src/` through `tsx`
   while the other frameworks load their published JavaScript. Measured today, that difference is
   within noise — but it is a difference, and the runtimes table above avoids it by loading the built
