@@ -164,7 +164,11 @@ export async function ticksDuringGzip(): Promise<{ ms: number; ticks: number }> 
   let ticks = 0;
   const timer = setInterval(() => ticks++, 1);
   const started = performance.now();
-  await new Promise<void>((resolve, reject) => zlib.gzip(bytes, (err) => (err ? reject(err) : resolve())));
+  // Repeated until 200 ms have passed: one 16 MiB gzip now takes 26-50 ms on CI runners, too short
+  // to judge. A runtime that blocked the loop would still tick only between calls, once per call.
+  while (performance.now() - started < 200) {
+    await new Promise<void>((resolve, reject) => zlib.gzip(bytes, (err) => (err ? reject(err) : resolve())));
+  }
   const ms = performance.now() - started;
   clearInterval(timer);
   return { ms, ticks };
