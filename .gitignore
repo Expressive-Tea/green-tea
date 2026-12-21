@@ -11,6 +11,7 @@
 # Node
 node_modules/
 dist/
+bench/.build/
 coverage/
 *.log
 
