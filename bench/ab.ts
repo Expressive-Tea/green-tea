@@ -156,8 +156,8 @@ export function table(rows: Row[], digits = 0): void {
   console.log('| --- | --- | --- | --- | --- |');
   for (const r of rows) {
     const flag = r.separated ? 'ranges do not overlap — re-run with more rounds' : 'overlaps';
-    console.log(
-      `| ${r.name} | ${f(r.base)} | ${f(r.head)} | ${r.delta >= 0 ? '+' : ''}${r.delta.toFixed(1)}% | ${flag} |`,
-    );
+    // A percentage of a value near zero (RSS growth of -1.1 vs -2.5 MB read +127.6%) means nothing.
+    const delta = Math.abs(r.base) < 1 ? '—' : `${r.delta >= 0 ? '+' : ''}${r.delta.toFixed(1)}%`;
+    console.log(`| ${r.name} | ${f(r.base)} | ${f(r.head)} | ${delta} | ${flag} |`);
   }
 }
