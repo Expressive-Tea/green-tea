@@ -20,29 +20,16 @@
  * `AB_ONLY` (comma-separated substrings of case names), `AB_OUT` (bench/compare-results.json).
  */
 import autocannon from 'autocannon';
-import { spawn } from 'child_process';
 import { writeFileSync } from 'fs';
+import { BASE, HEAD, log, order, row, start, table } from './ab';
 
 const DURATION = Number(process.env.AB_DURATION ?? 10);
 const ROUNDS = Number(process.env.AB_ROUNDS ?? 3);
 const CONNS = Number(process.env.AB_CONNS ?? 100);
 
-// The runtime both sides' servers run on. The harness itself always runs on Node.
-const RUNTIME = process.env.AB_RUNTIME ?? 'node';
-
-const HEAD = process.cwd();
 // Per side, so "the bundle we publish vs the source we test" is one run rather than two tables.
 const BASE_SERVER = process.env.AB_BASE_SERVER ?? 'compare';
 const HEAD_SERVER = process.env.AB_HEAD_SERVER ?? 'compare';
-
-function requireBase(): string {
-  const base = process.env.AB_BASE;
-  if (base) return base;
-  console.error('AB_BASE must point at a worktree of the revision to compare against — see the header of this file.');
-  process.exit(1);
-}
-
-const BASE = requireBase();
 
 interface Case {
   name: string;
@@ -99,52 +86,10 @@ const CASES: Case[] = [
 const ONLY = process.env.AB_ONLY;
 const RUN_CASES = ONLY ? CASES.filter((c) => ONLY.split(',').some((k) => c.name.includes(k.trim()))) : CASES;
 
-function log(m: string): void {
-  process.stderr.write(`[compare] ${m}\n`);
-}
-
 async function boot(cwd: string, env: Record<string, string>, server = 'compare'): Promise<{ port: number; kill: () => Promise<void> }> {
-  const file = `bench/servers/${server}.ts`;
-  const [cmd, args] =
-    RUNTIME === 'deno' ? ['deno', ['run', '-A', file]] : RUNTIME === 'bun' ? ['bun', [file]] : [process.execPath, ['--import', 'tsx', file]];
-  const child = spawn(cmd, args, {
-    cwd,
-    env: { ...process.env, TSX_TSCONFIG_PATH: 'bench/tsconfig.json', ...env },
-  });
-  let stderr = '';
-  child.stderr.on('data', (d) => (stderr += d));
-  const port = await new Promise<number>((resolve, reject) => {
-    const t = setTimeout(() => {
-      child.kill('SIGKILL');
-      reject(new Error(`no READY in 15s:\n${stderr}`));
-    }, 15000);
-    let buf = '';
-    child.stdout.on('data', (d) => {
-      buf += d;
-      const m = /READY (\d+)/.exec(buf);
-      if (m) {
-        clearTimeout(t);
-        resolve(Number(m[1]));
-      }
-    });
-    child.on('exit', (c) => {
-      clearTimeout(t);
-      reject(new Error(`exited ${c}:\n${stderr}`));
-    });
-  });
-  const kill = (): Promise<void> =>
-    new Promise<void>((r) => {
-      child.on('exit', () => r());
-      child.kill('SIGTERM');
-      setTimeout(() => {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          /* already dead */
-        }
-      }, 2000);
-    });
-  return { port, kill };
+  const s = start(cwd, server, env);
+  const port = Number((await s.waitFor(/READY (\d+)/))[1]);
+  return { port, kill: s.kill };
 }
 
 async function hit(port: number, c: Case, warmup = false): Promise<number> {
@@ -178,24 +123,6 @@ async function hit(port: number, c: Case, warmup = false): Promise<number> {
   return r.requests.average;
 }
 
-const median = (xs: number[]): number => {
-  const s = [...xs].sort((a, b) => a - b);
-  const m = s.length >> 1;
-  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
-};
-
-/**
- * True when the two sides' sample ranges do not overlap at all.
- *
- * A weak signal on its own and stated as such: with three samples a pair of overlapping
- * distributions separates by chance often enough to fool you, which it did the first time this was
- * run. Treat a flagged row as "measure it again with more rounds", never as a result.
- */
-const separated = (a: number[], b: number[]): boolean => {
-  const [x, y] = [[...a].sort((p, q) => p - q), [...b].sort((p, q) => p - q)];
-  return x[0] > y[y.length - 1] || y[0] > x[x.length - 1];
-};
-
 /**
  * Counts `cors.origins` invocations for one cross-origin GET and one preflight.
  *
@@ -226,21 +153,7 @@ async function main(): Promise<void> {
   for (const c of RUN_CASES) samples[c.name] = { base: [], head: [] };
 
   for (let round = 0; round < ROUNDS; round++) {
-    // Alternate which side goes first. Thermal drift and background load over a half-hour run are
-    // real; alternating spreads them across both sides instead of charging them to whichever went
-    // second.
-    const order: Array<['base' | 'head', string]> =
-      round % 2 === 0
-        ? [
-            ['base', BASE],
-            ['head', HEAD],
-          ]
-        : [
-            ['head', HEAD],
-            ['base', BASE],
-          ];
-
-    for (const [side, cwd] of order) {
+    for (const [side, cwd] of order(round)) {
       for (const c of RUN_CASES) {
         const { port, kill } = await boot(cwd, c.env ?? {}, side === 'base' ? BASE_SERVER : HEAD_SERVER);
         try {
@@ -255,18 +168,7 @@ async function main(): Promise<void> {
     }
   }
 
-  const rows = RUN_CASES.map((c) => {
-    const b = median(samples[c.name].base);
-    const h = median(samples[c.name].head);
-    return {
-      name: c.name,
-      base: b,
-      head: h,
-      delta: ((h - b) / b) * 100,
-      separated: separated(samples[c.name].base, samples[c.name].head),
-      samples: samples[c.name],
-    };
-  });
+  const rows = RUN_CASES.map((c) => row(c.name, samples[c.name]));
 
   const cors = { base: await corsCalls(BASE, BASE_SERVER), head: await corsCalls(HEAD, HEAD_SERVER) };
 
@@ -275,13 +177,7 @@ async function main(): Promise<void> {
     JSON.stringify({ rounds: ROUNDS, duration: DURATION, conns: CONNS, rows, cors }, null, 2),
   );
 
-  const f = (n: number): string => Math.round(n).toLocaleString();
-  console.log('\n| Scenario | base | head | Δ | |');
-  console.log('| --- | --- | --- | --- | --- |');
-  for (const r of rows) {
-    const flag = r.separated ? 'ranges do not overlap — re-run with more rounds' : 'overlaps';
-    console.log(`| ${r.name} | ${f(r.base)} | ${f(r.head)} | ${r.delta >= 0 ? '+' : ''}${r.delta.toFixed(1)}% | ${flag} |`);
-  }
+  table(rows);
   console.log(`\ncors.origins calls — base: ${cors.base.get} per GET, ${cors.base.preflight} per preflight`);
   console.log(`cors.origins calls — head: ${cors.head.get} per GET, ${cors.head.preflight} per preflight`);
 }
