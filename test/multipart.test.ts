@@ -19,6 +19,14 @@ describe('extractBoundary', () => {
 });
 
 describe('parseMultipart', () => {
+  // Only a quoted boundary may hold a separator such as `:` or a space (RFC 2046 §5.1.1). The
+  // boundary is quoted again for busboy, which refused these when it was passed on bare.
+  it.each(['quoted:boundary', 'a b'])('a boundary that needs quotes: %s', async (boundary) => {
+    const raw = Buffer.from(`--${boundary}\r\n${field('title', 'hello')}\r\n--${boundary}--\r\n`);
+    const r = await parseMultipart(raw, extractBoundary(`multipart/form-data; boundary="${boundary}"`)!, opts);
+    expect(r.fields.title).toBe('hello');
+  });
+
   it('single text field is decoded', async () => {
     const r = await parseMultipart(body([field('title', 'hello')]), B, opts);
     expect(r.fields.title).toBe('hello');

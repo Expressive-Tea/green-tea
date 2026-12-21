@@ -119,7 +119,9 @@ export function parseMultipart(raw: Buffer, boundary: string, opts: MultipartOpt
 
     try {
       bb = busboy({
-        headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+        // Quoted, because the boundary arrives unquoted from `extractBoundary` and one holding a
+        // separator such as `:` is only valid quoted. A boundary cannot contain `"`, so this is safe.
+        headers: { 'content-type': `multipart/form-data; boundary="${boundary}"` },
         limits: { parts, fieldSize },
       });
     } catch {

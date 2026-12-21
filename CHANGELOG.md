@@ -113,6 +113,12 @@ npm treats versions as semver and semver forbids leading zeros.
 
 ### Fixed
 
+- **Multipart: a quoted boundary with a separator in it is accepted.** A `Content-Type` of
+  `multipart/form-data; boundary="quoted:boundary"` answered `400`: the boundary was read
+  correctly, then handed to busboy without its quotes, and a boundary holding `:`, a space or any
+  other separator is only valid quoted (RFC 2046 §5.1.1). It is quoted again now. Found by the v2
+  contract of the-benchmarker/web-frameworks; every runtime was affected.
+
 - **Bun: an idle stream no longer holds back its response head** (#127). `serveBun` sent part of
   the head of an SSE or NDJSON response and kept the rest until the first event, so `fetch` and
   `EventSource` saw nothing on a feed waiting for its first event. Bun completes the head only once
