@@ -14,7 +14,6 @@ import type { StreamEncoder } from '../encoders';
 import type { Bus } from '../bus';
 import type { ServerResponse } from 'node:http';
 import { isDenoServerRequest } from './peer';
-import { DenoRequestAbort } from '../mesh/request-abort';
 
 /**
  * `randomUUID` from the web-standard global, which every supported runtime exposes without a flag:
@@ -387,7 +386,6 @@ class RouteRequest {
   requestId: string;
   traceId: string | undefined;
   private resolved: string | undefined = undefined;
-  private denoAbort?: DenoRequestAbort;
 
   constructor(
     private readonly req: NeutralRequest,
@@ -412,12 +410,14 @@ class RouteRequest {
     this.resolved = value;
   }
 
-  get [MESH_REQUEST_ABORT](): AbortSignal | ServerResponse | DenoRequestAbort | undefined {
+  get [MESH_REQUEST_ABORT](): AbortSignal | ServerResponse | Request | undefined {
     const { response, source } = this.req;
     if (response) return response;
 
     const request = source as Request | undefined;
-    if (request && isDenoServerRequest(request)) return (this.denoAbort ??= new DenoRequestAbort(request));
+    // Deno: the Request itself, not its signal. The first `signal` read starts a native op, so the
+    // mesh link reads it only for a call that outlived a sweep (see `sweepClients` in mesh/link.ts).
+    if (request && isDenoServerRequest(request)) return request;
     return request?.signal;
   }
 
