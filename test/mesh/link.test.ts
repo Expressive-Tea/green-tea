@@ -1,8 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { getEventListeners } from 'node:events';
 import WS, { WebSocketServer } from 'ws';
-import { connectLink } from '../../src/mesh/link';
-import { DenoRequestAbort } from '../../src/mesh/request-abort';
+import { connectLink, connectAppLink } from '../../src/mesh/link';
 import { loadWebSocketCtor, type SocketCtor } from '../../src/http/ws-adapter';
 import { encode, decode, MESH_PROTOCOL_VERSION } from '../../src/mesh/protocol';
 
@@ -87,33 +86,32 @@ describe('WebSocket client implementations', () => {
 });
 
 describe('connectLink', () => {
-  it('only observes a Deno signal for work still pending and shares it across RPCs', async () => {
-    vi.useFakeTimers();
+  it('reads a Deno request signal only for a call that outlived a sweep, then cancels it', async () => {
     const ac = new AbortController();
-    const signal = ac.signal;
-    const readSignal = vi.fn(() => signal);
+    const readSignal = vi.fn(() => ac.signal);
     const request = new Request('http://localhost');
     Object.defineProperty(request, 'signal', { get: readSignal });
-    const lifetime = new DenoRequestAbort(request);
-    const fast = vi.fn();
-    const slow = vi.fn();
-    const parallel = vi.fn();
+
+    const fast = await startTeapot();
+    const fastLink = await connectAppLink({ url: fast.url, secret: 'good' });
+    const slow = await startSilentTeapot();
+    const slowLink = await connectAppLink({ url: slow.url, secret: 'good' });
     try {
-      lifetime.addEventListener('abort', fast);
-      lifetime.removeEventListener('abort', fast);
-      await vi.runAllTimersAsync();
+      // Answered before any sweep: the native signal is never touched.
+      await expect(fastLink.rpc('scope', 'auth', env, request)).resolves.toEqual({ got: 'auth' });
       expect(readSignal).not.toHaveBeenCalled();
 
-      lifetime.addEventListener('abort', slow);
-      lifetime.addEventListener('abort', parallel);
-      ac.abort(); // disconnect before the native signal has been read
-      await vi.runAllTimersAsync();
-      expect(readSignal).toHaveBeenCalledTimes(1);
-      expect(slow).toHaveBeenCalledTimes(1);
-      expect(parallel).toHaveBeenCalledTimes(1);
-      expect(fast).not.toHaveBeenCalled();
+      // Still waiting after two sweeps: read, then cancelled once the client is gone.
+      const call = slowLink.rpc('scope', 'never', env, request);
+      await new Promise((r) => setTimeout(r, 160));
+      expect(readSignal).toHaveBeenCalled();
+      ac.abort();
+      await expect(call).rejects.toMatchObject({ status: 499 });
     } finally {
-      vi.useRealTimers();
+      fastLink.close();
+      slowLink.close();
+      fast.close();
+      slow.close();
     }
   });
 

@@ -7,7 +7,6 @@ import { connectSocket, type SocketCtor } from '../http/ws-adapter';
 import { sendWhenDrained, trySendFrame, type WsSocket } from '../http/ws-core';
 import { encode, decode, MESH_PROTOCOL_VERSION, type Manifest, type RequestEnvelope, type Frame } from './protocol';
 import { MeshStreamReader } from './stream';
-import { DenoRequestAbort } from './request-abort';
 
 /**
  * Client handle to a remote mesh server: its manifest, an RPC caller, and a close().
@@ -21,8 +20,11 @@ export interface Link {
   close(): void;
 }
 
-/** Node exposes the disconnect on the response itself. Register on it without a second listener. */
-export type RequestAbort = AbortSignal | ServerResponse | DenoRequestAbort;
+/**
+ * What tells a call its client left. Node passes the response and Deno the Request itself, both
+ * polled by the link's sweep instead of listened on per call; anything else passes an AbortSignal.
+ */
+export type RequestAbort = AbortSignal | ServerResponse | Request;
 
 export interface AppLink extends Link {
   rpc(kind: 'scope' | 'route', name: string, ctx: RequestEnvelope, abort?: RequestAbort): Promise<unknown>;
@@ -98,6 +100,8 @@ type PendingEntry = {
   abort?: AbortSource;
   /** Set only when the call has an abort source to listen on. */
   onAbort: (() => void) | undefined;
+  /** The sweep generation the call was sent in; a Deno request is only read once it is two old. */
+  gen: number;
   stream?: MeshStreamReader;
   /** `performance.now()` when sent, or 0 when nothing listened to RPC events then (#97). */
   started: number;
@@ -124,7 +128,7 @@ function observed(bus: Bus | undefined): boolean {
   return bus !== undefined && (bus.hasListeners('mesh:rpc') || bus.hasListeners('mesh:rpc:error'));
 }
 
-type AbortSource = AbortSignal | DenoRequestAbort | Socket;
+type AbortSource = AbortSignal | Request | Socket;
 
 /**
  * Node: the response's socket, not the response. Holding the response in the pending entry cost
@@ -133,18 +137,20 @@ type AbortSource = AbortSignal | DenoRequestAbort | Socket;
  * `null` means the client is already gone.
  */
 function abortSource(abort: RequestAbort | undefined): AbortSource | null | undefined {
-  if (!abort || 'aborted' in abort) return abort;
+  if (!abort || 'aborted' in abort || 'signal' in abort) return abort;
   const socket = abort.socket;
   if (socket && !socket.destroyed) return socket;
   return abort.writableFinished ? undefined : null;
 }
 
-/** Per-link state for noticing Node clients that left while their RPC waits. */
+/** Per-link state for noticing Node and Deno clients that left while their RPC waits. */
 interface ClientSweep {
   pending: Map<string, PendingEntry>;
   state: LinkState;
   obs: { bus?: Bus; url: string };
   timer: ReturnType<typeof setInterval> | undefined;
+  /** Ticks so far, so a call's age is counted in sweeps rather than timed per call. */
+  gen: number;
 }
 
 /**
@@ -152,6 +158,12 @@ interface ClientSweep {
  * listener per response cost ~4% of mesh RPC throughput; a sweep costs nothing per call, and
  * a call that ends before the first sweep never needed cancelling. A call is cancelled at most
  * SWEEP_MS after its client leaves.
+ *
+ * Deno: the same sweep, over the Request. Its first `signal` read starts a native cancellation
+ * op, so it is read only for a call that has outlived a whole sweep (two generations), and then
+ * polled. A per-request wrapper with its own batch timer and a listener per call cost ~5% of
+ * Deno mesh RPC throughput (jarvis, 2026-12-20). A Deno call is cancelled at most ~3 × SWEEP_MS
+ * after its client leaves.
  */
 const SWEEP_MS = 50;
 
@@ -163,11 +175,13 @@ function armSweep(sweep: ClientSweep): void {
 
 function sweepClients(sweep: ClientSweep): void {
   let waiting = false;
+  const gen = ++sweep.gen;
 
   for (const [id, entry] of sweep.pending) {
     const abort = entry.abort;
     if (!abort || 'aborted' in abort) continue;
-    if (isAborted(abort) && sweep.state.socket) expireRpc(sweep.pending, id, sweep.state.socket, sweep.obs);
+    if ('signal' in abort && gen - entry.gen < 2) waiting = true;
+    else if (isAborted(abort) && sweep.state.socket) expireRpc(sweep.pending, id, sweep.state.socket, sweep.obs);
     else waiting = true;
   }
 
@@ -186,7 +200,8 @@ function releasePending(entry: PendingEntry): void {
 
 function isAborted(abort: AbortSource | undefined): boolean {
   if (!abort) return false;
-  return 'aborted' in abort ? abort.aborted : abort.destroyed;
+  if ('aborted' in abort) return abort.aborted;
+  return 'signal' in abort ? abort.signal.aborted : abort.destroyed;
 }
 
 function sendCancel(socket: WsSocket, id: string): void {
@@ -269,7 +284,11 @@ function sendRpc(
   sweep?: ClientSweep,
 ): Promise<unknown> {
   const source = abortSource(abort);
-  if (source === null || isAborted(source)) return Promise.reject(new HttpError(499, 'mesh client disconnected'));
+
+  // Not a Deno request's signal: reading it here would start the native op on every call.
+  if (source === null || (source && !('signal' in source) && isAborted(source))) {
+    return Promise.reject(new HttpError(499, 'mesh client disconnected'));
+  }
 
   // Answer now rather than in timeoutMs. A closed socket cannot deliver the frame, so waiting
   // would make every request to a downed teapot hang for the full timeout (30s by default)
@@ -293,6 +312,7 @@ function sendRpc(
       timer: setTimeout(expireRpc, timeoutMs, pending, id, socket, obs),
       abort: source,
       onAbort: undefined,
+      gen: sweep?.gen ?? 0,
     };
     pending.set(id, entry);
 
@@ -348,11 +368,6 @@ function settleRpcResponse(hs: Handshake, frame: Extract<Frame, { type: 'rpc-res
 
   if (frame.ok && 'stream' in frame) {
     const id = frame.id;
-
-    if (entry.abort instanceof DenoRequestAbort) {
-      entry.abort.observe();
-      if (!pending.has(id)) return;
-    }
 
     clearTimeout(entry.timer);
     const stream = new MeshStreamReader(socket, id, () => {
@@ -758,7 +773,7 @@ export function connectAppLink(args: Parameters<typeof connectLink>[0]): Promise
 
   const downHeaders = (): Record<string, string> | undefined => retryAfter(state, bounds !== undefined);
   const obs = { bus: args.bus, url: args.url }; // one per link, not one per RPC
-  const sweep: ClientSweep = { pending, state, obs, timer: undefined };
+  const sweep: ClientSweep = { pending, state, obs, timer: undefined, gen: 0 };
   const giveUp = (): void => stopForGood(state, args.onGone);
   const reconciles = args.onManifestChange === 'reconcile';
 

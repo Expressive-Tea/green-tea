@@ -44,7 +44,9 @@ npm treats versions as semver and semver forbids leading zeros.
   send `cancel`, and closing a control connection aborts that peer's outstanding RPCs. Exported
   steps and routes get the signal through `ctx.abort` or `@abort()`. The teapot records a
   `mesh:rpc:error` with status 499, and the call holds its in-flight slot until the work settles.
-  On Node, a client that has disconnected is noticed within 50 ms.
+  On Node, a client that has disconnected is noticed within 50 ms, and on Deno within about 150 ms.
+  Cancellation and streaming together cost about 4–6% of mesh RPC throughput on Deno compared with
+  rc.2 (jarvis); Node and Bun are within noise.
 
 - **Mesh streaming proxy spike** (#100). Exported SSE and NDJSON routes stream through the
   teacup's local encoders on Node, Deno, and Bun. Each read grants one chunk of credit. A client
