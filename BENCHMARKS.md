@@ -4,14 +4,14 @@
 
 ## Environment
 
-- **Date**: 2026-10-29
-- **Commit**: 4566f31
-- **Node**: v22.23.1
+- **Date**: 2026-12-21
+- **Commit**: 67d2d49
+- **Node**: v22.23.5
 - **OS**: linux
 - **CPU**: AMD Ryzen 7 3700X 8-Core Processor (16 cores)
-- **RAM**: 67 GB
+- **RAM**: 64 GB
 - **Core-pinned**: no
-- **autocannon config**: 100 connections, 10s duration, 5 runs (1 warmup discarded), pipelining 1
+- **autocannon config**: 100 connections, 10s duration, 5 interleaved rounds, each on a fresh server (1 warmup discarded per round), pipelining 1; servers run as bundled JavaScript on plain node
 
 > **A note on honesty: this is a single-box benchmark.** All frameworks were driven with autocannon over
 > loopback on the same machine, sharing the same cores as the server processes they measured. That
@@ -29,74 +29,74 @@
 
 | Framework | req/s (median) | p50 (ms) | p99 (ms) | p999 (ms) | CV | min–max req/s |
 | --- | --- | --- | --- | --- | --- | --- |
-| raw-http | 47,469 | 2.00 | 3.00 | 4.00 | 0.6% | 47,193–48,004 |
-| green-tea | 37,599 | 2.00 | 3.00 | 5.00 | 0.5% | 37,162–37,654 |
-| fastify | 36,740 | 2.00 | 3.00 | 4.00 | 0.6% | 36,641–37,244 |
-| nestjs-fastify | 36,205 | 2.00 | 3.00 | 4.00 | 0.7% | 35,969–36,627 |
-| express | 11,099 | 8.00 | 12.00 | 14.00 | 0.6% | 11,000–11,183 |
-| nestjs-express | 10,067 | 9.00 | 13.00 | 16.00 | 0.5% | 9,991–10,122 |
+| raw-http | 45,575 | 2.00 | 3.00 | 5.00 | 0.8% | 45,363–46,369 |
+| fastify | 42,387 | 2.00 | 4.00 | 7.00 | 3.1% | 40,634–44,732 |
+| green-tea | 34,815 | 2.00 | 5.00 | 8.00 | 1.9% | 33,423–35,300 |
+| nestjs-fastify | 31,250 | 2.00 | 5.00 | 7.00 | 3.4% | 30,258–32,989 |
+| express | 10,504 | 8.00 | 14.00 | 18.00 | 2.7% | 10,357–11,121 |
+| nestjs-express | 9,409 | 9.00 | 14.00 | 20.00 | 2.4% | 9,120–9,784 |
 
 ### Route param
 
 | Framework | req/s (median) | p50 (ms) | p99 (ms) | p999 (ms) | CV | min–max req/s |
 | --- | --- | --- | --- | --- | --- | --- |
-| raw-http | 47,661 | 2.00 | 3.00 | 4.00 | 0.7% | 47,062–48,028 |
-| fastify | 36,135 | 2.00 | 3.00 | 4.00 | 0.5% | 35,868–36,391 |
-| green-tea | 35,001 | 2.00 | 4.00 | 5.00 | 0.2% | 34,879–35,088 |
-| nestjs-fastify | 33,253 | 3.00 | 3.00 | 4.00 | 0.8% | 32,969–33,756 |
-| express | 10,889 | 8.00 | 12.00 | 14.00 | 0.2% | 10,872–10,925 |
-| nestjs-express | 9,589 | 10.00 | 14.00 | 16.00 | 0.5% | 9,535–9,676 |
+| raw-http | 45,217 | 2.00 | 3.00 | 6.00 | 1.5% | 44,874–46,634 |
+| fastify | 41,904 | 2.00 | 4.00 | 6.00 | 1.3% | 41,779–43,219 |
+| green-tea | 32,456 | 2.00 | 5.00 | 8.00 | 2.6% | 31,118–33,735 |
+| nestjs-fastify | 30,251 | 3.00 | 5.00 | 7.00 | 2.7% | 29,655–31,911 |
+| express | 10,220 | 9.00 | 15.00 | 20.00 | 0.6% | 10,075–10,251 |
+| nestjs-express | 9,087 | 10.00 | 15.00 | 22.00 | 2.0% | 8,697–9,215 |
 
 ### Pipeline (3 steps) (approximation)
 
 | Framework | req/s (median) | p50 (ms) | p99 (ms) | p999 (ms) | CV | min–max req/s |
 | --- | --- | --- | --- | --- | --- | --- |
-| raw-http | 46,361 | 2.00 | 3.00 | 4.00 | 0.2% | 46,192–46,509 |
-| fastify | 35,329 | 2.00 | 3.00 | 5.00 | 0.5% | 35,027–35,536 |
-| green-tea | 33,375 | 2.00 | 3.00 | 5.00 | 0.5% | 33,092–33,569 |
-| nestjs-fastify | 32,767 | 3.00 | 3.00 | 4.00 | 0.5% | 32,559–32,995 |
-| express | 10,936 | 8.00 | 13.00 | 14.00 | 0.8% | 10,755–11,024 |
-| nestjs-express | 9,605 | 10.00 | 14.00 | 17.00 | 0.7% | 9,485–9,652 |
+| raw-http | 44,307 | 2.00 | 3.00 | 6.00 | 1.5% | 43,341–45,409 |
+| fastify | 41,287 | 2.00 | 4.00 | 6.00 | 2.0% | 40,479–43,001 |
+| green-tea | 30,546 | 3.00 | 6.00 | 8.00 | 1.1% | 30,030–31,089 |
+| nestjs-fastify | 26,654 | 3.00 | 5.00 | 9.00 | 1.5% | 26,409–27,534 |
+| express | 10,344 | 9.00 | 15.00 | 20.00 | 3.2% | 10,053–10,979 |
+| nestjs-express | 8,720 | 10.00 | 15.00 | 18.00 | 5.6% | 7,675–9,008 |
 
 ### POST JSON + validation
 
 | Framework | req/s (median) | p50 (ms) | p99 (ms) | p999 (ms) | CV | min–max req/s |
 | --- | --- | --- | --- | --- | --- | --- |
-| raw-http | 34,945 | 2.00 | 3.00 | 5.00 | 0.4% | 34,637–35,079 |
-| fastify | 28,345 | 3.00 | 4.00 | 6.00 | 0.4% | 28,239–28,537 |
-| green-tea | 24,495 | 4.00 | 5.00 | 7.00 | 0.5% | 24,379–24,745 |
-| nestjs-fastify | 24,103 | 4.00 | 6.00 | 7.00 | 0.8% | 23,729–24,164 |
-| express | 9,019 | 10.00 | 14.00 | 22.00 | 0.4% | 8,985–9,084 |
-| nestjs-express | 8,107 | 11.00 | 17.00 | 26.00 | 0.4% | 8,078–8,166 |
+| raw-http | 33,555 | 2.00 | 5.00 | 7.00 | 2.3% | 31,735–33,807 |
+| fastify | 29,527 | 3.00 | 6.00 | 9.00 | 1.8% | 29,374–30,804 |
+| green-tea | 25,004 | 3.00 | 6.00 | 9.00 | 4.1% | 23,438–26,402 |
+| nestjs-fastify | 22,160 | 4.00 | 7.00 | 11.00 | 3.7% | 21,049–23,442 |
+| express | 8,677 | 10.00 | 18.00 | 23.00 | 1.2% | 8,572–8,896 |
+| nestjs-express | 7,740 | 12.00 | 19.00 | 27.00 | 2.4% | 7,353–7,802 |
 
 ## Step-scaling (green-tea)
 
 | Path | Steps | req/s |
 | --- | --- | --- |
-| /steps/0 | 0 | 36,423 |
-| /steps/3 | 3 | 32,436 |
-| /steps/5 | 5 | 30,549 |
+| /steps/0 | 0 | 35,809 |
+| /steps/3 | 3 | 31,290 |
+| /steps/5 | 5 | 29,851 |
 
-Each additional pipeline step costs roughly 1,175 req/s (-16.1% over 5 steps), on this box.
+Each additional pipeline step costs roughly 1,192 req/s (-16.6% over 5 steps), on this box.
 
 ## green-tea across runtimes
 
 | Scenario | node | deno | bun |
 | --- | --- | --- | --- |
-| JSON hello (overhead) | 38,119 | 61,792 | 54,428 |
-| Route param | 35,335 | 61,919 | 48,444 |
-| Pipeline (3 steps) | 33,776 | 59,521 | 44,956 |
-| POST JSON + validation | 24,759 | 38,561 | 35,268 |
+| JSON hello (overhead) | 35,519 | 54,608 | 58,336 |
+| Route param | 32,681 | 53,561 | 56,995 |
+| Pipeline (3 steps) | 30,580 | 50,138 | 52,909 |
+| POST JSON + validation | 25,352 | 35,030 | 39,492 |
 
 Same application, same built bundle, same box — only the runtime differs. Read across a row, never against the cross-framework tables above: those measure other frameworks on Node, and nobody ran fastify on Bun here. A runtime that is not installed is absent rather than zero.
 ## Cost of secure-by-default (green-tea)
 
 | Label | req/s |
 | --- | --- |
-| security:false (parity) | 37,599 |
-| security:true (default) | 36,508 |
+| security:false (parity) | 34,815 |
+| security:true (default) | 33,889 |
 
-The real cost of running secure-by-default (rather than the parity-mode `security:false` used above) is ~2.9% req/s on this box.
+The real cost of running secure-by-default (rather than the parity-mode `security:false` used above) is ~2.7% req/s on this box.
 
 > Scope: this micro-bench currently measures the security-**headers** cost only (`security:false` vs
 > `security:true` on `/hello`). The incremental cost of `@body` validation and CORS is not separately
@@ -135,6 +135,84 @@ These figures were measured per function and never per version. Every change on 
 was benchmarked as it landed — the numbers are still in the code, cited below — but no one ran this
 file between `26.7` and `26.9`, so nothing added them up. That is the gap this section and
 `npm run bench:compare` exist to close.
+
+### The release gate: `26.11.0-rc.2` → rc.3 (`4e9a061`)
+
+Nineteen cases on all three runtimes, run on 2026-12-20 and 2026-12-21. The setup matches the RC.1
+gate below. Both trees ran in one sitting on one box, in a `node:22` container pinned to four
+cores (`--cpuset-cpus 6,7,14,15`). They shared one `node_modules`, and each round alternated
+which side went first. The figures are medians of four rounds. An A/A run on the same setup moved
+within ±4.4%. A Δ marked † has overlapping ranges and says nothing:
+
+| Scenario | Node | Deno | Bun |
+| --- | --- | --- | --- |
+| hello | −0.8% † | +0.6% † | −0.6% † |
+| param | +0.5% † | +2.9% † | +0.6% † |
+| pipeline (3 steps) | +0.4% † | −1.1% † | −2.5% † |
+| steps5 | +0.0% † | +0.6% † | +0.5% † |
+| validate (POST) | +0.2% † | +0.4% † | −1.4% † |
+| hello + security | −1.0% † | +4.3% † | −0.1% † |
+| hello + cors predicate | +0.2% † | −0.5% † | −0.3% † |
+| preflight + cors predicate | −1.1% † | +3.0% † | +0.1% † |
+| param, 50 routes | −0.3% † | +0.3% † | −0.7% † |
+| param, 200 routes | +2.3% † | +2.5% † | −2.1% † |
+| json 8KB uncompressed | +3.3% † | −0.4% † | −0.1% † |
+| hello + compression | +0.6% † | −0.6% † | −0.1% † |
+| json 8KB + compression, identity | −2.0% † | +2.7% † | +0.5% † |
+| json 8KB + gzip | −0.1% † | −0.3% † | −1.1% † |
+| json 8KB + br | −0.1% † | +0.5% † | −0.1% † |
+| static 2KB file | +2.2% † | +0.4% † | +0.3% † |
+| sse 100 events | +4.1% † | −0.0% † | +0.3% † |
+| mesh rpc (1 remote step) | −2.1% † | −6.8% | +0.4% † |
+| sse 100 events + gzip | +0.1% † | +0.5% † | −0.1% † |
+
+This release moved nothing outside the noise, apart from one case. That case is mesh on Deno.
+
+- **`mesh rpc` on Deno is −5.7%**, measured again over ten rounds. The four-round figure above
+  was −6.8%. The regression came in with `51a21af` and measured −9% then. #140 brought it down to
+  this figure, and this run confirms the fix has held. The rest of the drop is not yet attributed.
+  Mesh is `@experimental`, so it does not block the release. Node and Bun are flat on the same
+  case.
+- **Boot** (`createApp()` to the first answered request, ten rounds) is flat. Every Δ overlaps;
+  the largest is +4.9% on Deno's 30 providers × 0 ms, which is 0.7 ms.
+- **Streaming** is flat. Events per second moved +1.3% on Node and +1.7% on Deno. Held memory moved
+  +1.4% per idle connection on Deno, which is about 1 KB, and the ranges do not overlap, so it is
+  recorded here. rc.2 on Bun never sends the head of an idle stream (#127), so Bun was measured
+  head against head. That run gave the noise floor for the paused-client rows, which is wide.
+
+#### Our harness misread Fastify, and the cross-framework tables were wrong until this run
+
+The tables at the top of this file come from `npm run bench`. Until this run, it started every
+Node server with `node --import tsx bench/servers/<name>.ts` and measured the frameworks one after
+another. Each framework's whole result came from one boot. The rc.3 run then showed Fastify at
+**106%** of raw `http`. In October it had shown 77% on the same box.
+
+A Fastify upgrade did not cause it. Fastify `5.11.3` and `5.12.8`, run as plain JavaScript and
+interleaved, measured within noise of each other, at 93–95% of raw `http`. The cause was `tsx`.
+Under it, Fastify booted into one of two modes: about 34k req/s or about 44k req/s, with nothing
+in between. On a given boot, every scenario landed in the same mode. Pinning the server and the
+load generator to one CCX or to two different ones did not change this. `tsx` also cost raw
+`http` about 10%. Bundled with esbuild and run on plain `node`, Fastify booted into the fast
+mode 13 times out of 13. green-tea moved little in either setup, which is why the problem hid for
+so long. Only the comparison was distorted.
+
+`bench/run.ts` now bundles every Node server to JavaScript and runs it with plain `node`. Each
+round boots every framework fresh and measures each scenario once, and the order alternates
+between rounds. The table below gives each framework as a share of raw `http`. The first two
+columns are the old harness and the last two are the new one:
+
+| Scenario | green-tea, RC.1 (tsx) | fastify, RC.1 (tsx) | green-tea, now | fastify, now |
+| --- | --- | --- | --- | --- |
+| JSON hello | 79.2% | 77.4% | 76.4% | 93.0% |
+| Route param | 73.4% | 75.8% | 71.8% | 92.7% |
+| Pipeline (3 steps) | 72.0% | 76.2% | 68.9% | 93.2% |
+| POST JSON + validation | 70.1% | 81.1% | 74.5% | 88.0% |
+
+green-tea is at **74% to 85% of Fastify**, depending on the scenario. Two claims in the RC.1
+section below were artefacts of the old harness, and are withdrawn: that green-tea was ahead of
+Fastify on `hello`, and that Fastify got faster at validation. The release-gate tables in this
+file are not affected. `bench/compare.ts` still runs under `tsx`, but it compares green-tea with
+green-tea on the same harness, and the A/A runs bound its noise.
 
 ### The release gate: `26.9.0-beta.2` → RC.1 (`4566f31`)
 
@@ -198,6 +276,9 @@ threshold still carries `Vary: Accept-Encoding`, as RFC 9110 requires. That head
 response. These are loopback numbers, so the bandwidth the encoding saves does not appear in them.
 
 #### Against the field
+
+> **Withdrawn (2026-12-21).** The Fastify figures in this subsection were taken under `tsx`, which
+> put Fastify in a slow mode on most boots. See the rc.3 gate above for the corrected comparison.
 
 The cross-framework tables above were regenerated on the same box as September's, and that run was
 unpinned like September's. This box measured faster across the board this time: `raw-http` rose 10%

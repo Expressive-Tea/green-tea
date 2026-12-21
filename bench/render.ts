@@ -58,7 +58,8 @@ function renderEnvSection(env: EnvInfo, config: Config): string {
     `- **RAM**: ${env.ram}`,
     `- **Core-pinned**: ${env.pinned ? 'yes' : 'no'}`,
     `- **autocannon config**: ${config.conns} connections, ${config.duration}s duration, ` +
-      `${config.runs} runs (${config.warmup} warmup discarded), pipelining ${config.pipelining}`,
+      `${config.runs} interleaved rounds, each on a fresh server (${config.warmup} warmup discarded per round), ` +
+      `pipelining ${config.pipelining}; servers run as bundled JavaScript on plain node`,
     '',
   ].join('\n');
 }

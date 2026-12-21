@@ -2,6 +2,8 @@ import autocannon from 'autocannon';
 import { spawn, execSync } from 'child_process';
 import os from 'os';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
+import { basename } from 'path';
+import { buildSync } from 'esbuild';
 import { SCENARIOS, STEP_ROUTES } from './scenarios';
 import { aggregate } from './stats';
 import { renderMarkdown, type RenderData, type Row, type ScenarioBlock } from './render';
@@ -37,11 +39,39 @@ interface RunResult {
 }
 
 /**
- * How each server is launched. Node servers are TypeScript run through tsx; the Deno and Bun ones
- * are handed to their own runtime, which is the whole point of measuring them.
+ * Node servers are bundled to plain JavaScript first and run with bare `node`. Under
+ * `node --import tsx` the numbers were not the frameworks' own: on jarvis (2026-12-21) raw http
+ * lost about 10%, and Fastify landed in a slow mode (~34k req/s) on most boots and a fast one
+ * (~44k) on the rest, so one run read Fastify at 77% of raw http and the next at 106%. Bundled,
+ * Fastify booted fast 13 times out of 13. `--packages=external` keeps every framework's own
+ * published code as it ships; only the bench server file and green-tea's `src/` are bundled.
  */
+const built = new Map<string, string>();
+function compiled(file: string): string {
+  let out = built.get(file);
+  if (!out) {
+    out = `bench/.build/${basename(file, '.ts')}.mjs`;
+    buildSync({
+      entryPoints: [file],
+      outfile: out,
+      bundle: true,
+      packages: 'external',
+      platform: 'node',
+      format: 'esm',
+      // src/ and dist/ load node:http through a guarded require(); give the bundle a real one.
+      banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
+      target: `node${process.versions.node.split('.')[0]}`,
+      tsconfig: 'bench/tsconfig.json',
+      logLevel: 'error',
+    });
+    built.set(file, out);
+  }
+  return out;
+}
+
+/** How each server is launched. The Deno and Bun ones are handed to their own runtime, which is the whole point of measuring them. */
 const LAUNCHERS: Record<string, (file: string) => { cmd: string; args: string[] }> = {
-  node: (file) => ({ cmd: process.execPath, args: ['--import', 'tsx', file] }),
+  node: (file) => ({ cmd: process.execPath, args: [compiled(file)] }),
   // `-A` rather than an enumerated permission set: this is a benchmark server on loopback, and a
   // missing flag fails as a boot timeout that reads like a framework problem.
   deno: (file) => ({ cmd: 'deno', args: ['run', '-A', file] }),
@@ -125,40 +155,61 @@ async function main(): Promise<void> {
   const secureCost: RenderData['secureCost'] = [];
   const runtimes: RenderData['runtimes'] = [];
 
-  for (const fw of frameworks) {
-    log(`booting ${fw}`);
-    const { port, kill } = await spawnServer(fw);
-    try {
-      for (const s of SCENARIOS) {
-        log(`${fw} / ${s.name}`);
-        const runs = await measure(port, s.path, s.method, s.body);
-        const agg = aggregate(runs.map((r) => r.reqSec));
-        const last = runs[runs.length - 1];
-        const row: Row = {
-          framework: fw,
-          reqSec: { median: agg.median, min: agg.min, max: agg.max, stddev: agg.stddev, cv: agg.cv },
-          p50: last.p50,
-          p99: last.p99,
-          p999: last.p999,
-        };
-        scenarioBlocks.find((b) => b.name === s.name)!.rows.push(row);
-      }
-      if (fw === 'green-tea') {
-        for (const sr of STEP_ROUTES) {
-          const runs = await measure(port, sr.path, 'GET');
-          stepScaling.push({ path: sr.path, steps: sr.steps, reqSec: aggregate(runs.map((r) => r.reqSec)).median });
+  // Rounds, not one framework after another: each round boots every framework fresh and measures
+  // each scenario once, alternating the order. Measured back to back, a framework's whole result
+  // came from one boot and one stretch of time, so a slow boot or a busy minute on the box went
+  // straight into the ratio between frameworks. Interleaved, both spread across every framework.
+  const measured = new Map<string, RunResult[]>();
+  for (let round = 0; round < RUNS; round++) {
+    const order = round % 2 ? [...frameworks].reverse() : frameworks;
+    for (const fw of order) {
+      log(`round ${round + 1}/${RUNS}: ${fw}`);
+      const { port, kill } = await spawnServer(fw);
+      try {
+        for (const s of SCENARIOS) {
+          for (let i = 0; i < WARMUP; i++) await bench(port, s.path, s.method, s.body); // discarded
+          const key = `${fw} ${s.name}`;
+          measured.set(key, [...(measured.get(key) ?? []), await bench(port, s.path, s.method, s.body)]);
         }
-        // Reuse the hello scenario's already-computed median so the parity row exactly matches
-        // the green-tea hello-table number (rather than re-measuring the same server/config).
-        const helloMedian = scenarioBlocks
-          .find((b) => b.name === 'hello')!
-          .rows.find((r) => r.framework === 'green-tea')!.reqSec.median;
-        secureCost.push({ label: 'security:false (parity)', reqSec: helloMedian });
+      } finally {
+        await kill();
+      }
+    }
+  }
+
+  for (const fw of frameworks) {
+    for (const s of SCENARIOS) {
+      const runs = measured.get(`${fw} ${s.name}`)!;
+      const agg = aggregate(runs.map((r) => r.reqSec));
+      const last = runs[runs.length - 1];
+      scenarioBlocks.find((b) => b.name === s.name)!.rows.push({
+        framework: fw,
+        reqSec: { median: agg.median, min: agg.min, max: agg.max, stddev: agg.stddev, cv: agg.cv },
+        p50: last.p50,
+        p99: last.p99,
+        p999: last.p999,
+      });
+    }
+  }
+
+  log('booting green-tea (step scaling)');
+  {
+    const { port, kill } = await spawnServer('green-tea');
+    try {
+      for (const sr of STEP_ROUTES) {
+        const runs = await measure(port, sr.path, 'GET');
+        stepScaling.push({ path: sr.path, steps: sr.steps, reqSec: aggregate(runs.map((r) => r.reqSec)).median });
       }
     } finally {
       await kill();
     }
   }
+
+  // Reuse the hello scenario's already-computed median so the parity row exactly matches
+  // the green-tea hello-table number (rather than re-measuring the same server/config).
+  const helloMedian = scenarioBlocks.find((b) => b.name === 'hello')!.rows.find((r) => r.framework === 'green-tea')!
+    .reqSec.median;
+  secureCost.push({ label: 'security:false (parity)', reqSec: helloMedian });
 
   log('booting green-tea (GT_SECURE=1)');
   {
@@ -220,7 +271,9 @@ async function main(): Promise<void> {
       node: process.version,
       os: os.platform(),
       cpu: `${os.cpus()[0].model} (${os.cpus().length} cores)`,
-      ram: `${Math.round(os.totalmem() / 1e9)} GB`,
+      // os.totalmem() is what the kernel can use, a little under what is installed: 64 GiB reads as 62.4
+      // GiB (67 decimal GB). The nearest power of two is the installed size on any ordinary machine.
+      ram: `${2 ** Math.round(Math.log2(os.totalmem() / 2 ** 30))} GB`,
       pinned: false,
     },
     config: { conns: CONNS, duration: DURATION, runs: RUNS, warmup: WARMUP, pipelining: 1 },
