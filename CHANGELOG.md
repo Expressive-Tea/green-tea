@@ -95,6 +95,11 @@ npm treats versions as semver and semver forbids leading zeros.
 
 ### Changed
 
+- **Steps: a synchronous step no longer costs a microtask.** The step runner awaited every
+  step's result, so a step that returned its object directly still queued a microtask. It now awaits
+  only a result that is a promise or a thenable. A step that throws, and the order steps run in, are
+  unchanged. The benchmark is in the pull request.
+
 - **Mesh: a token whose teapot is absent at boot is served degraded instead of failing the boot**
   (#96, supersedes #56). When a local node `@needs` a token nothing provides and at least one
   teapot did not connect, the teacup registers a request-scope step for it that answers `503`
