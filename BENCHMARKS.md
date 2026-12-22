@@ -4,8 +4,8 @@
 
 ## Environment
 
-- **Date**: 2026-12-21
-- **Commit**: 67d2d49
+- **Date**: 2026-12-22
+- **Commit**: f0ab908
 - **Node**: v22.23.5
 - **OS**: linux
 - **CPU**: AMD Ryzen 7 3700X 8-Core Processor (16 cores)
@@ -29,74 +29,74 @@
 
 | Framework | req/s (median) | p50 (ms) | p99 (ms) | p999 (ms) | CV | min–max req/s |
 | --- | --- | --- | --- | --- | --- | --- |
-| raw-http | 45,575 | 2.00 | 3.00 | 5.00 | 0.8% | 45,363–46,369 |
-| fastify | 42,387 | 2.00 | 4.00 | 7.00 | 3.1% | 40,634–44,732 |
-| green-tea | 34,815 | 2.00 | 5.00 | 8.00 | 1.9% | 33,423–35,300 |
-| nestjs-fastify | 31,250 | 2.00 | 5.00 | 7.00 | 3.4% | 30,258–32,989 |
-| express | 10,504 | 8.00 | 14.00 | 18.00 | 2.7% | 10,357–11,121 |
-| nestjs-express | 9,409 | 9.00 | 14.00 | 20.00 | 2.4% | 9,120–9,784 |
+| raw-http | 46,337 | 2.00 | 3.00 | 4.00 | 0.9% | 45,817–46,911 |
+| fastify | 44,074 | 2.00 | 3.00 | 4.00 | 2.0% | 43,014–45,316 |
+| green-tea | 35,527 | 2.00 | 4.00 | 5.00 | 1.0% | 35,024–36,071 |
+| nestjs-fastify | 32,912 | 2.00 | 4.00 | 6.00 | 1.5% | 32,084–33,358 |
+| express | 10,981 | 8.00 | 13.00 | 18.00 | 0.5% | 10,880–11,048 |
+| nestjs-express | 9,655 | 9.00 | 14.00 | 16.00 | 0.8% | 9,542–9,791 |
 
 ### Route param
 
 | Framework | req/s (median) | p50 (ms) | p99 (ms) | p999 (ms) | CV | min–max req/s |
 | --- | --- | --- | --- | --- | --- | --- |
-| raw-http | 45,217 | 2.00 | 3.00 | 6.00 | 1.5% | 44,874–46,634 |
-| fastify | 41,904 | 2.00 | 4.00 | 6.00 | 1.3% | 41,779–43,219 |
-| green-tea | 32,456 | 2.00 | 5.00 | 8.00 | 2.6% | 31,118–33,735 |
-| nestjs-fastify | 30,251 | 3.00 | 5.00 | 7.00 | 2.7% | 29,655–31,911 |
-| express | 10,220 | 9.00 | 15.00 | 20.00 | 0.6% | 10,075–10,251 |
-| nestjs-express | 9,087 | 10.00 | 15.00 | 22.00 | 2.0% | 8,697–9,215 |
+| raw-http | 46,506 | 2.00 | 3.00 | 5.00 | 1.5% | 45,599–47,617 |
+| fastify | 43,225 | 2.00 | 4.00 | 4.00 | 1.3% | 42,777–44,391 |
+| green-tea | 33,165 | 3.00 | 5.00 | 8.00 | 1.4% | 32,243–33,631 |
+| nestjs-fastify | 31,608 | 3.00 | 5.00 | 7.00 | 1.1% | 31,230–32,167 |
+| express | 10,587 | 8.00 | 13.00 | 16.00 | 1.4% | 10,355–10,793 |
+| nestjs-express | 9,276 | 10.00 | 15.00 | 18.00 | 0.7% | 9,157–9,339 |
 
 ### Pipeline (3 steps) (approximation)
 
 | Framework | req/s (median) | p50 (ms) | p99 (ms) | p999 (ms) | CV | min–max req/s |
 | --- | --- | --- | --- | --- | --- | --- |
-| raw-http | 44,307 | 2.00 | 3.00 | 6.00 | 1.5% | 43,341–45,409 |
-| fastify | 41,287 | 2.00 | 4.00 | 6.00 | 2.0% | 40,479–43,001 |
-| green-tea | 30,546 | 3.00 | 6.00 | 8.00 | 1.1% | 30,030–31,089 |
-| nestjs-fastify | 26,654 | 3.00 | 5.00 | 9.00 | 1.5% | 26,409–27,534 |
-| express | 10,344 | 9.00 | 15.00 | 20.00 | 3.2% | 10,053–10,979 |
-| nestjs-express | 8,720 | 10.00 | 15.00 | 18.00 | 5.6% | 7,675–9,008 |
+| raw-http | 44,516 | 2.00 | 4.00 | 6.00 | 1.6% | 43,894–46,044 |
+| fastify | 41,852 | 2.00 | 3.00 | 5.00 | 1.0% | 41,543–42,605 |
+| green-tea | 33,936 | 2.00 | 4.00 | 5.00 | 1.2% | 33,360–34,483 |
+| nestjs-fastify | 27,284 | 3.00 | 6.00 | 9.00 | 1.5% | 26,910–28,098 |
+| express | 10,760 | 8.00 | 13.00 | 16.00 | 0.8% | 10,659–10,922 |
+| nestjs-express | 9,074 | 10.00 | 15.00 | 18.00 | 0.4% | 9,037–9,125 |
 
 ### POST JSON + validation
 
 | Framework | req/s (median) | p50 (ms) | p99 (ms) | p999 (ms) | CV | min–max req/s |
 | --- | --- | --- | --- | --- | --- | --- |
-| raw-http | 33,555 | 2.00 | 5.00 | 7.00 | 2.3% | 31,735–33,807 |
-| fastify | 29,527 | 3.00 | 6.00 | 9.00 | 1.8% | 29,374–30,804 |
-| green-tea | 25,004 | 3.00 | 6.00 | 9.00 | 4.1% | 23,438–26,402 |
-| nestjs-fastify | 22,160 | 4.00 | 7.00 | 11.00 | 3.7% | 21,049–23,442 |
-| express | 8,677 | 10.00 | 18.00 | 23.00 | 1.2% | 8,572–8,896 |
-| nestjs-express | 7,740 | 12.00 | 19.00 | 27.00 | 2.4% | 7,353–7,802 |
+| raw-http | 34,541 | 2.00 | 5.00 | 9.00 | 1.1% | 34,010–34,959 |
+| fastify | 31,063 | 3.00 | 4.00 | 7.00 | 1.6% | 30,228–31,523 |
+| green-tea | 26,455 | 3.00 | 6.00 | 7.00 | 1.0% | 26,082–26,840 |
+| nestjs-fastify | 23,143 | 4.00 | 7.00 | 10.00 | 0.9% | 22,729–23,263 |
+| express | 8,811 | 10.00 | 15.00 | 22.00 | 1.3% | 8,584–8,917 |
+| nestjs-express | 7,997 | 12.00 | 19.00 | 27.00 | 2.1% | 7,628–8,110 |
 
 ## Step-scaling (green-tea)
 
 | Path | Steps | req/s |
 | --- | --- | --- |
-| /steps/0 | 0 | 35,809 |
-| /steps/3 | 3 | 31,290 |
-| /steps/5 | 5 | 29,851 |
+| /steps/0 | 0 | 36,112 |
+| /steps/3 | 3 | 34,017 |
+| /steps/5 | 5 | 33,326 |
 
-Each additional pipeline step costs roughly 1,192 req/s (-16.6% over 5 steps), on this box.
+Each additional pipeline step costs roughly 557 req/s (-7.7% over 5 steps), on this box.
 
 ## green-tea across runtimes
 
 | Scenario | node | deno | bun |
 | --- | --- | --- | --- |
-| JSON hello (overhead) | 35,519 | 54,608 | 58,336 |
-| Route param | 32,681 | 53,561 | 56,995 |
-| Pipeline (3 steps) | 30,580 | 50,138 | 52,909 |
-| POST JSON + validation | 25,352 | 35,030 | 39,492 |
+| JSON hello (overhead) | 35,068 | 57,229 | 59,341 |
+| Route param | 33,337 | 56,589 | 56,874 |
+| Pipeline (3 steps) | 33,881 | 58,736 | 56,259 |
+| POST JSON + validation | 26,551 | 36,548 | 40,589 |
 
 Same application, same built bundle, same box — only the runtime differs. Read across a row, never against the cross-framework tables above: those measure other frameworks on Node, and nobody ran fastify on Bun here. A runtime that is not installed is absent rather than zero.
 ## Cost of secure-by-default (green-tea)
 
 | Label | req/s |
 | --- | --- |
-| security:false (parity) | 34,815 |
-| security:true (default) | 33,889 |
+| security:false (parity) | 35,527 |
+| security:true (default) | 33,994 |
 
-The real cost of running secure-by-default (rather than the parity-mode `security:false` used above) is ~2.7% req/s on this box.
+The real cost of running secure-by-default (rather than the parity-mode `security:false` used above) is ~4.3% req/s on this box.
 
 > Scope: this micro-bench currently measures the security-**headers** cost only (`security:false` vs
 > `security:true` on `/hello`). The incremental cost of `@body` validation and CORS is not separately
@@ -213,6 +213,44 @@ section below were artefacts of the old harness, and are withdrawn: that green-t
 Fastify on `hello`, and that Fastify got faster at validation. The release-gate tables in this
 file are not affected. `bench/compare.ts` still runs under `tsx`, but it compares green-tea with
 green-tea on the same harness, and the A/A runs bound its noise.
+
+#### Two step costs, one of them the bench's own
+
+Step routes stayed the furthest behind raw `http` after the harness fix. A CPU profile of `/steps/0`
+against `/steps/5` put about 2.6 µs of extra work on each request. About 1.8 µs of that was in the
+bench server's own steps. They were built by a factory that returned `{ [`s${n}`]: n }`, which
+builds the key on every request and sends five shapes through one object-literal site. V8 handles
+that megamorphically. An app writes its steps with literal keys, and the bench servers now do too.
+`scale-green-tea.ts` keeps its factory, because it builds 100 steps to measure how the cost grows
+with depth.
+
+The other 0.8 µs belonged to green-tea. The step runner awaited every step's result, so even a
+step that returned its object directly paid a microtask. It now awaits only a result that is
+awaitable. Measured over the same A/B harness, with literal-key steps on both sides, four rounds,
+and an A/A run on this setup that moves within ±4.4% (every Δ overlaps):
+
+| Scenario | Node | Deno | Bun |
+| --- | --- | --- | --- |
+| hello | −1.7% † | −1.1% † | −0.4% † |
+| param | −0.1% † | −3.3% † | −0.9% † |
+| pipeline (3 steps) | +2.1% † | +2.1% † | +3.3% † |
+| steps5 | +1.7% † | +5.5% † | +1.4% † |
+| validate (POST) | +1.2% † | −0.6% † | −0.1% † |
+
+No single row clears the noise. Together they show a pattern: the step routes rose on every
+runtime, and the routes without steps did not move. Taken together, the two changes moved the
+cross-framework run as follows. Each figure is a share of raw `http`, measured on the same box with
+the fixed harness:
+
+| Scenario | green-tea, `67d2d49` | green-tea, `f0ab908` | fastify, `f0ab908` |
+| --- | --- | --- | --- |
+| JSON hello | 76.4% | 76.7% | 95.1% |
+| Route param | 71.8% | 71.3% | 92.9% |
+| Pipeline (3 steps) | 68.9% | **76.2%** | 94.0% |
+| POST JSON + validation | 74.5% | 76.6% | 89.9% |
+
+Five steps now cost 7.7% of a request, down from 16.6%. A pipeline costs about what a plain route
+does. green-tea is at **77% to 85% of Fastify** and 5% to 24% ahead of NestJS on Fastify.
 
 ### The release gate: `26.9.0-beta.2` → RC.1 (`4566f31`)
 
