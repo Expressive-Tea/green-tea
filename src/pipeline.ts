@@ -80,7 +80,11 @@ export async function runSteps(
     if (watchingEnter) bus.emit('request:step:enter', { name: step.name, scope: step.origin, ...correlation });
 
     try {
-      const output = await step.run(context);
+      // Await only what is awaitable. A synchronous step, the usual kind, returns its object
+      // directly, and awaiting it anyway queued a microtask per step for nothing: in isolation that
+      // was about a fifth of what running three steps cost.
+      let output = step.run(context);
+      if (typeof output?.then === 'function') output = await output;
       Object.assign(context, output);
     } catch (error) {
       // Emitted here, where the step that failed is still known. The outer catch in runPipeline
