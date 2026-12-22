@@ -12,12 +12,16 @@ const emailSchema = {
     (v && typeof v.email === 'string' && v.email.includes('@')) ? { value: v } : { issues: [{ message: 'invalid email' }] } },
 };
 
-function makeStep(n: number) {
-  @Step({ provides: `s${n}`, needs: n > 1 ? [`s${n - 1}`] : [] })
-  class S { run() { return { [`s${n}`]: n }; } }
-  return S;
-}
-const steps = [1, 2, 3, 4, 5].map(makeStep);
+// Written out, one literal key each, the way an app writes its steps. A factory returning
+// `{ [`s${n}`]: n }` built the key per request and made one object-literal site carry five shapes,
+// which V8 handles megamorphically: on /steps/5 that cost the bench's own step code about 1.8 us per
+// request, more than green-tea's step runner. No app pays it, so the bench should not either.
+@Step({ provides: 's1', needs: [] }) class S1 { run() { return { s1: 1 }; } }
+@Step({ provides: 's2', needs: ['s1'] }) class S2 { run() { return { s2: 2 }; } }
+@Step({ provides: 's3', needs: ['s2'] }) class S3 { run() { return { s3: 3 }; } }
+@Step({ provides: 's4', needs: ['s3'] }) class S4 { run() { return { s4: 4 }; } }
+@Step({ provides: 's5', needs: ['s4'] }) class S5 { run() { return { s5: 5 }; } }
+const steps = [S1, S2, S3, S4, S5];
 
 @Route('/')
 class Bench {
