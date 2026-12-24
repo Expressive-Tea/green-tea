@@ -25,14 +25,17 @@ export interface MultipartOpts {
   maxFieldBytes?: number;
 }
 
+/** RFC 2046 §5.1.1: 1 to 70 of these characters, quoted or not, and no space at the end. */
+const BOUNDARY_CHARS = /^[\w'()+,\-./:=? ]{0,69}[\w'()+,\-./:=?]$/;
+
 /**
  * Extracts the boundary token from a Content-Type value (supports the quoted form).
- * @returns The boundary, or undefined when absent.
+ * @returns The boundary, or undefined when absent or not one RFC 2046 allows.
  */
 export function extractBoundary(contentType: string): string | undefined {
   const match = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType);
   const boundary = (match?.[1] ?? match?.[2])?.trim();
-  return boundary || undefined;
+  return boundary && BOUNDARY_CHARS.test(boundary) ? boundary : undefined;
 }
 
 /**
