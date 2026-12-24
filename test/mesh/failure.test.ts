@@ -214,7 +214,7 @@ describe('provider export', () => {
     class AppModule {}
 
     // `experimental: true` so the boot reaches module/provider collection instead of stopping
-    // at the earlier "mesh is an alpha feature" gate — this check is about the provider's own
+    // at the earlier "mesh is a beta feature" gate — this check is about the provider's own
     // declared metadata (`export: true` on a factory), not about whether mesh is wired up.
     expect(() => createApp({ modules: [AppModule], experimental: true, mesh: { secret: 's' } })).toThrow(
       /provider 'db' cannot be exported/i,

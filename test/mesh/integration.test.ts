@@ -163,7 +163,7 @@ describe('mesh skeleton integration', () => {
   });
 
   it('mesh is gated behind experimental: true', () => {
-    expect(() => createApp({ modules: [TeapotModule], mesh: { secret: SECRET } })).toThrow(/alpha feature/);
+    expect(() => createApp({ modules: [TeapotModule], mesh: { secret: SECRET } })).toThrow(/beta feature/);
   });
 
   it('teapot still serves its own local route (regression)', async () => {
