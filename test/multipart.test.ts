@@ -16,6 +16,15 @@ describe('extractBoundary', () => {
     expect(extractBoundary('multipart/form-data; boundary="a b"')).toBe('a b');
     expect(extractBoundary('multipart/form-data')).toBeUndefined();
   });
+
+  it.each(["aA0'()+_,-./:=?", '----WebKitFormBoundary7MA4YWxkTrZu0gW', 'x'.repeat(70)])('allowed: %s', (b) => {
+    expect(extractBoundary(`multipart/form-data; boundary="${b}"`)).toBe(b);
+  });
+
+  it.each(['a@b', 'a\\b', 'a{b}', 'é', 'x'.repeat(71)])('refused, quoted or not: %s', (b) => {
+    expect(extractBoundary(`multipart/form-data; boundary=${b}`)).toBeUndefined();
+    expect(extractBoundary(`multipart/form-data; boundary="${b}"`)).toBeUndefined();
+  });
 });
 
 describe('parseMultipart', () => {
