@@ -113,6 +113,7 @@ describe('protocol field validation', () => {
     ['credit without id', { type: 'rpc-credit' }],
     ['chunk with unsafe SSE fields', { type: 'rpc-chunk', id: '1', sse: { event: 'a\nb' } }],
     ['end with non-string error', { type: 'rpc-end', id: '1', error: 42 }],
+    ['manifest with a bad call limit', { type: 'manifest', v: V, steps: [], routes: [], maxInflight: 0 }],
     ['manifest with unsupported transport', { type: 'manifest', v: V, steps: [], routes: [{ method: 'GET', pattern: '/', transport: 'ws' }] }],
   ])('rejects %s', (_label, frame) => {
     expect(() => decode(JSON.stringify(frame))).toThrow(/malformed/i);

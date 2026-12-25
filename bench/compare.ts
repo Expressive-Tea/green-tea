@@ -38,8 +38,6 @@ interface Case {
   body?: unknown;
   headers?: Record<string, string>;
   env?: Record<string, string>;
-  /** Overrides `AB_CONNS`. */
-  conns?: number;
 }
 
 const ORIGIN = { origin: 'http://bench.example' };
@@ -89,9 +87,9 @@ const CASES: Case[] = [
   // One teacup→teapot round trip per request, both in the server process (#95–#98).
   { name: 'mesh rpc (1 remote step)', path: '/mesh', env: { GT_MESH: '1' } },
   // Three independent remote steps (#147): the round trips alone, then with 5 ms of work in each.
-  // 80 connections, because each request holds three calls and a teapot sheds past 256 per peer.
-  { name: 'mesh fan-out, no IO', path: '/mesh/fan', env: { GT_MESH: '1' }, conns: 80 },
-  { name: 'mesh fan-out 3 x 5 ms', path: '/mesh/io', env: { GT_MESH: '1' }, conns: 80 },
+  // At 100 connections that is 300 calls, past the default maxInflightPerPeer of 256: some wait (#147).
+  { name: 'mesh fan-out, no IO', path: '/mesh/fan', env: { GT_MESH: '1' } },
+  { name: 'mesh fan-out 3 x 5 ms', path: '/mesh/io', env: { GT_MESH: '1' } },
   { name: 'sse 100 events + gzip', path: '/sse', env: { GT_COMPRESS: '1' }, headers: { 'accept-encoding': 'gzip' } },
 ];
 
@@ -107,7 +105,7 @@ async function boot(cwd: string, env: Record<string, string>, server = 'compare'
 async function hit(port: number, c: Case, warmup = false): Promise<number> {
   const r = (await autocannon({
     url: `http://127.0.0.1:${port}${c.path}`,
-    connections: c.conns ?? CONNS,
+    connections: CONNS,
     duration: DURATION,
     pipelining: 1,
     method: (c.method ?? 'GET') as 'GET',

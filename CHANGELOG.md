@@ -30,6 +30,14 @@ npm treats versions as semver and semver forbids leading zeros.
 
 ### Changed
 
+- **Mesh: calls past `maxInflightPerPeer` wait instead of failing** (#147). The teapot announces its
+  limit, and the teacup holds the calls that do not fit and sends them, in order, as others finish.
+  Before, the teapot answered them `503`. Now that remote steps can overlap, a route with three of them
+  takes three slots, so the default of 256 would be reached at about 85 requests at once. The wait
+  counts against `timeoutMs`. A call still answers `503` with `retry-after` when it gets no slot in that
+  time, when four calls per slot already wait, or when open streams hold every slot. A cancelled call
+  keeps its slot until its work on the teapot ends.
+
 - **Mesh is beta.** It was alpha. It stays `@experimental` and behind `experimental: true`, outside
   the API freeze, and teacup and teapot must still run the same core version. Only the wording of the
   boot error for a missing `experimental: true` changes.

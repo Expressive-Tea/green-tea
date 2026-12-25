@@ -240,11 +240,30 @@ export const FAILURE_ROWS: FailureRow[] = [
     },
   },
   {
-    failure: "Over the teapot's `maxInflightPerPeer`",
-    expect: { status: 503, retryAfter: true, event: 'mesh:rpc:error' },
+    failure: "Over the teapot's `maxInflightPerPeer`: waits for a slot",
+    expect: { status: 200, retryAfter: false },
     async run(serve) {
       const p = await serve(teapot({ maxInflightPerPeer: 1 }));
       const t = teacup([p.port]);
+      try {
+        await until(t.app, '/local/who', 200);
+        const [, second] = await Promise.all([
+          get(t.app, '/local/slow'),
+          settle(50).then(() => get(t.app, '/local/slow')),
+        ]);
+        return observed(second!, t.seen);
+      } finally {
+        await t.app.close();
+        await p.stop();
+      }
+    },
+  },
+  {
+    failure: "Over the teapot's `maxInflightPerPeer`, and no slot within `timeoutMs`",
+    expect: { status: 503, retryAfter: true, event: 'mesh:rpc:error' },
+    async run(serve) {
+      const p = await serve(teapot({ maxInflightPerPeer: 1 }));
+      const t = teacup([p.port], { timeoutMs: 150 });
       try {
         await until(t.app, '/local/who', 200);
         const [, second] = await Promise.all([

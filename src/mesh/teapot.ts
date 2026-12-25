@@ -259,6 +259,7 @@ function handleHandshake(
       steps: deps.manifest.steps,
       routes: deps.manifest.routes,
       guards: deps.manifest.guards,
+      maxInflight: deps.maxInflightPerPeer ?? MAX_INFLIGHT_PER_PEER,
     }),
   );
   deps.bus?.emit('mesh:connect', { name: 'teapot', scope: match.id });
@@ -395,6 +396,8 @@ async function handleRpc(
     if (!call.reason && !socket.abort.aborted) await replyRpcError(socket, call, deps.bus, peer.id, err);
   } finally {
     peer.calls.delete(id); // one promise less on the hot path than a `.finally()` per call
+    // A cancelled call gets no answer, but its slot was taken until now: tell the teacup it is free.
+    if (call.reason && !socket.abort.aborted) void reply(socket, { type: 'rpc-end', id });
   }
 }
 
@@ -428,7 +431,8 @@ function acceptRpc(
     return;
   }
 
-  // Refuse before any work starts. The teacup turns this 503 into a `retry-after`.
+  // Refuse before any work starts. A teacup holds these calls back itself, so this is for a peer that
+  // does not. The teacup turns this 503 into a `retry-after`.
   deps.bus?.emit('mesh:rpc:error', {
     name: frame.name,
     scope: peer.id,

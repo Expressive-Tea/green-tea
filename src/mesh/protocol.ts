@@ -99,7 +99,15 @@ export interface Manifest {
  */
 export type Frame =
   | { type: 'hello'; v: number; secret: string }
-  | { type: 'manifest'; v: number; steps: string[]; routes: RouteEntry[]; guards?: string[] }
+  | {
+      type: 'manifest';
+      v: number;
+      steps: string[];
+      routes: RouteEntry[];
+      guards?: string[];
+      /** The teapot's `maxInflightPerPeer`, so the teacup holds the calls past it instead of sending them. */
+      maxInflight?: number;
+    }
   | { type: 'rpc-req'; id: string; kind: 'scope' | 'route'; name: string; ctx: RequestEnvelope }
   | { type: 'rpc-res'; id: string; ok: true; result: unknown }
   | { type: 'rpc-res'; id: string; ok: true; stream: true }
@@ -159,6 +167,8 @@ const SHAPE: Record<Frame['type'], ShapeCheck> = {
     if (!(frame.steps as unknown[]).every(isString)) bad('every step must be a string');
     if (frame.guards !== undefined && !(Array.isArray(frame.guards) && frame.guards.every(isString)))
       bad('guards must be an array of strings');
+    if (frame.maxInflight !== undefined && !(Number.isInteger(frame.maxInflight) && (frame.maxInflight as number) > 0))
+      bad('maxInflight must be a positive integer');
     // Checked for the same reason steps are: past `decode` a route entry goes straight to
     // `compilePattern`, where a non-string `pattern` dies as a boot `TypeError` about a peer's
     // frame — a failure that reads like a green-tea bug rather than a malformed manifest.

@@ -154,7 +154,7 @@ describe('createMeshControl', () => {
     });
   });
 
-  it('never replies to a cancelled RPC and frees its slot only after settlement', async () => {
+  it('never answers a cancelled RPC, and frees its slot and says so only after settlement', async () => {
     const t = fakeSocket();
     let finish!: (value: unknown) => void;
     const held = new Promise((resolve) => { finish = resolve; });
@@ -178,8 +178,9 @@ describe('createMeshControl', () => {
       finish('finished');
       await settle();
       await t.deliver({ type: 'rpc-req', id: 'next', kind: 'scope', name: 'auth', ctx: {} });
-      expect(t.sent[2]).toMatchObject({ type: 'rpc-res', id: 'next', ok: true });
-      expect(t.sent.some((frame) => frame.id === 'held')).toBe(false);
+      expect(t.sent[2]).toEqual({ type: 'rpc-end', id: 'held' });
+      expect(t.sent[3]).toMatchObject({ type: 'rpc-res', id: 'next', ok: true });
+      expect(t.sent).toHaveLength(4);
     } finally {
       finish(undefined);
       t.close();
@@ -223,7 +224,10 @@ describe('createMeshControl', () => {
       expect(constructed).toHaveBeenCalledTimes(1);
       expect(lateSignal?.aborted).toBe(true);
       expect(lateSignal?.reason).toMatchObject({ status: 499 });
-      expect(t.sent.slice(1)).toEqual([{ type: 'rpc-res', id: 'fast', ok: true, result: 'fast' }]);
+      expect(t.sent.slice(1)).toEqual([
+        { type: 'rpc-res', id: 'fast', ok: true, result: 'fast' },
+        { type: 'rpc-end', id: 'late' },
+      ]);
     } finally {
       vi.unstubAllGlobals();
       readLate();
