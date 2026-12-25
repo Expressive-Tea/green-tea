@@ -2,10 +2,10 @@
 // would a local step, and it serves billing's exported routes as if they were its own. Nothing in
 // the controller says where `balance` lives; only the mesh config does.
 //
-//   npx tsx example/mesh/billing.ts      # start the teapot first: checkout needs `balance` at boot
+//   npx tsx example/mesh/billing.ts      # start the teapot first, or checkout answers 503 until it is up
 //   npx tsx example/mesh/shop.ts         # on :3400, or SHOP_PORT; BILLING_URL points at the teapot
 //
-// Mesh is alpha and behind `experimental: true`. See example/README.md for the walkthrough.
+// Mesh is beta and behind `experimental: true`. See example/README.md for the walkthrough.
 import { createApp, Route, Get, Module, needs, MESH_CONTROL_PATH } from '../../src/index';
 
 interface Balance {

@@ -4,7 +4,7 @@
 //
 //   npx tsx example/mesh/billing.ts      # on :3401, or BILLING_PORT
 //
-// Mesh is alpha and behind `experimental: true`. See example/README.md for the walkthrough.
+// Mesh is beta and behind `experimental: true`. See example/README.md for the walkthrough.
 import { createApp, Provider, Step, Route, Get, Post, Module, needs, param, body, HttpError } from '../../src/index';
 
 export interface Invoice {

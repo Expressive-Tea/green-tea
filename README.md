@@ -88,7 +88,7 @@ See the [runtime guide](https://green-tea.expressive-tea.io/docs/guides/runtimes
 Core is on the release-candidate track. The public API has been frozen since RC.1, with fixes
 through the first stable release. [API stability and calendar versioning](https://green-tea.expressive-tea.io/docs/stability/)
 
-Mesh is experimental and requires `experimental: true`. Its API and wire protocol may change
+Mesh is in beta and requires `experimental: true`. Its API and wire protocol may change
 between releases. [Mesh guide and current limits](https://green-tea.expressive-tea.io/docs/guides/mesh/)
 
 ## Documentation

@@ -8,6 +8,12 @@ npm treats versions as semver and semver forbids leading zeros.
 
 ## [Unreleased]
 
+### Changed
+
+- **Mesh is beta.** It was alpha. It stays `@experimental` and behind `experimental: true`, outside
+  the API freeze, and teacup and teapot must still run the same core version. Only the wording of the
+  boot error for a missing `experimental: true` changes.
+
 ### Fixed
 
 - **Multipart: a boundary with characters RFC 2046 does not allow answers `400`.** A

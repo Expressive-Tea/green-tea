@@ -312,7 +312,7 @@ Run `matcha tokens` before adding `@needs('x')`: if nothing provides `x`, you mu
 ## Stability
 
 - The public API of `@green-tea/core`, `/deno`, `/bun` and `/edge` is frozen from RC.1: between RC.1 and stable, fixes only. Check `### Breaking` in CHANGELOG.md.
-- Mesh (`mesh` option, `connectLink`, `MeshConfig`, teapot/teacup) is alpha and `@experimental`, gated by `createApp({ experimental: true })`. Do not use it unless the user asks.
+- Mesh (`mesh` option, `connectLink`, `MeshConfig`, teapot/teacup) is beta and `@experimental`, gated by `createApp({ experimental: true })`. Do not use it unless the user asks.
 - The `Headers` type is deprecated; import `RequestHeaders` instead.
 
 ## Links

@@ -291,7 +291,7 @@ export interface AppOptions {
    * hands back an unsubscribe, so nothing here is reachable only through this flag.
    */
   logRequests?: boolean;
-  /** Opt in to alpha features whose API may still change. Currently gates `mesh`. */
+  /** Opt in to experimental features whose API may still change. Currently gates `mesh`. */
   experimental?: boolean;
   /**
    * Warn at boot when a route's dependency chain resolves to more than this many steps (default 20;
@@ -305,10 +305,10 @@ export interface AppOptions {
 function assertMeshAllowed(opts: AppOptions): void {
   if (!opts.mesh) return;
 
-  // mesh is alpha: its API and wire protocol may change. Require an explicit opt-in.
+  // mesh is beta: its API and wire protocol may still change. Require an explicit opt-in.
   if (!opts.experimental) {
     throw new Error(
-      'mesh is an alpha feature — pass `experimental: true` to createApp to enable it (its API may change between releases)',
+      'mesh is a beta feature — pass `experimental: true` to createApp to enable it (its API may change between releases)',
     );
   }
 

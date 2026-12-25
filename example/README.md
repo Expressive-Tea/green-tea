@@ -21,8 +21,9 @@ curl -H 'x-token: u1' http://localhost:3000/api/users/9
 
 ## Mesh: one REST API across two processes
 
-`example/mesh/` splits a small shop across two nodes. Mesh is alpha and needs
-`createApp({ experimental: true })`; don't ship it to production yet.
+`example/mesh/` splits a small shop across two nodes. Mesh is beta: it needs
+`createApp({ experimental: true })`, its API may still change between releases, and both nodes must
+run the same core version.
 
 - **`billing.ts`** is the teapot. It owns the ledger (never exported: a mesh export carries data,
   not handles) and exports a step, `balance`, plus its REST routes under `/billing`.
@@ -30,8 +31,7 @@ curl -H 'x-token: u1' http://localhost:3000/api/users/9
   as it would a local step; only the mesh config says that `balance` lives on billing. It also
   serves billing's routes as if they were its own.
 
-Start billing first: checkout needs `balance` at boot, and a teacup refuses to boot without a
-producer for a token it needs.
+Start billing first. The shop also boots without it, but checkout answers `503` until billing is up.
 
 ```bash
 npx tsx example/mesh/billing.ts      # teapot on :3401
