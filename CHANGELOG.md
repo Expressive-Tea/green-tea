@@ -8,6 +8,13 @@ npm treats versions as semver and semver forbids leading zeros.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Multipart: a boundary with characters RFC 2046 does not allow answers `400`.** A
+  `multipart/form-data` boundary such as `a@b`, or one over 70 characters, was parsed as if it were
+  valid. Browsers and `FormData` never send one. Found by the v2 contract of
+  the-benchmarker/web-frameworks; every runtime was affected.
+
 ## [26.11.0-rc.3] - 2026-12-22
 
 ### Added

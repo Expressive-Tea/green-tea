@@ -53,16 +53,18 @@ describe('multipart over http', () => {
     expect(await r.json()).toEqual({ isString: true, b: 'hello' });
   });
 
-  it('malformed multipart → 400', async () => {
-    @Route('/') class C { @Post('/u') u(@body() b: any) { return b; } }
-    @Module({ mountpoint: '/', controllers: [C] }) class CMod {}
-    app = createApp({ modules: [CMod] });
-    const server = await app.listen(0);
-    const port = (server.address() as any).port;
-    const r = await fetch(`http://127.0.0.1:${port}/u`, {
-      method: 'POST', headers: { 'content-type': 'multipart/form-data; boundary=' }, body: 'x' });
-    expect(r.status).toBe(400);
-  });
+  // The last one is well formed except for the `@`, which RFC 2046 does not allow in a boundary.
+  it.each([['', 'x'], ['a@b', '--a@b\r\nContent-Disposition: form-data; name="t"\r\n\r\nv\r\n--a@b--\r\n']])(
+    'malformed multipart → 400 (boundary=%s)', async (boundary, payload) => {
+      @Route('/') class C { @Post('/u') u(@body() b: any) { return b; } }
+      @Module({ mountpoint: '/', controllers: [C] }) class CMod {}
+      app = createApp({ modules: [CMod] });
+      const server = await app.listen(0);
+      const port = (server.address() as any).port;
+      const r = await fetch(`http://127.0.0.1:${port}/u`, {
+        method: 'POST', headers: { 'content-type': `multipart/form-data; boundary=${boundary}` }, body: payload });
+      expect(r.status).toBe(400);
+    });
 });
 
 describe('bodyDuplicates', () => {
