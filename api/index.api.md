@@ -1086,7 +1086,7 @@ export class ValidationError extends HttpError {
 }
 
 // @public
-export const VERSION = "26.11.0-rc.3";
+export const VERSION = "26.11.0-rc.4";
 
 // @public
 export function withConsoleFallback(logger: Logger): Logger;
