@@ -1,6 +1,6 @@
 import { createApp, Step, Route, Ws, Module, Unauthorized, param, needs, inbound, Rooms } from '../src/index';
 
-@Step({ provides: 'user', needs: [] })
+@Step({ provides: 'user', needs: [], guard: true })
 class Authenticate {
   run(ctx: any) {
     const token = ctx.query?.token;            // steps read ctx directly (no @query on steps)

@@ -8,13 +8,47 @@ npm treats versions as semver and semver forbids leading zeros.
 
 ## [Unreleased]
 
+### Breaking
+
+- **Steps that do not need each other run at the same time** (#147). A step starts as soon as the steps
+  in its `needs` are done, on HTTP, WebSocket and mesh. Before, they ran one by one in the order of
+  `steps: [...]`, so a step listed after `auth` did not start if `auth` threw, even without needing it.
+  Mark such a step `guard: true`, or declare the dependency in `needs`. When a step fails, the ones
+  already running are not cancelled and their results are dropped.
+  A step that can run at the same time as another adds only what it `provides` to the context; any
+  other key it returns is dropped, where before it was merged. For the same reason, a step that reads
+  a key it does not list in `needs` may run before that key exists: declare it.
+
+### Added
+
+- **`guard: true` on `@Step` and on a plugin's `scope.add`** (#147). It marks a step that may reject the
+  request. On every route that runs it, guards go first, one at a time, each after what it `needs`, and
+  no other step starts until they pass, wherever they are listed. Until now a plugin step with
+  `provides: []` ran after the module's steps, so a global guard did not protect them. The graph that
+  `explain()` and `/__graph__` show does not change. An exported guard is a guard for the teacup too, and
+  a mesh token served degraded answers its 503 before any other step runs.
+
 ### Changed
+
+- **Mesh: calls past `maxInflightPerPeer` wait instead of failing** (#147). The teapot announces its
+  limit, and the teacup holds the calls that do not fit and sends them, in order, as others finish.
+  Before, the teapot answered them `503`. Now that remote steps can overlap, a route with three of them
+  takes three slots, so the default of 256 would be reached at about 85 requests at once. The wait
+  counts against `timeoutMs`. A call still answers `503` with `retry-after` when it gets no slot in that
+  time, when four calls per slot already wait, or when open streams hold every slot. A cancelled call
+  keeps its slot until its work on the teapot ends.
+
+- **Mesh: a remote step that becomes a guard after boot guards the teacup too** (#147), when its teapot is
+  redeployed or a new pool member brings it. It stays a guard until the teacup restarts.
 
 - **Mesh is beta.** It was alpha. It stays `@experimental` and behind `experimental: true`, outside
   the API freeze, and teacup and teapot must still run the same core version. Only the wording of the
   boot error for a missing `experimental: true` changes.
 
 ### Fixed
+
+- **Mesh: a request that JSON cannot carry answers `500` at once.** A `BigInt` or a cycle placed in the
+  request's body by a local step was never sent, and the call waited for `timeoutMs` to answer `504`.
 
 - **Multipart: a boundary with characters RFC 2046 does not allow answers `400`.** A
   `multipart/form-data` boundary such as `a@b`, or one over 70 characters, was parsed as if it were

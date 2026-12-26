@@ -66,6 +66,7 @@ tells Green Tea to run the `Greeting` step first.
 ## Features
 
 - Compile-time dependency checks with typed `flow` and startup checks for decorated routes.
+- Steps that do not need each other run at the same time; `guard: true` makes auth or a rate limit run first.
 - Pipeline inspection with `app.explain()` and `app.graph()`, plus OpenAPI 3.1 generation.
 - Standard Schema validation, JSON and form parsing, and optional multipart uploads.
 - SSE, NDJSON, and WebSockets built on `AsyncIterable`, with backpressure and cleanup.

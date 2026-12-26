@@ -12,6 +12,8 @@ import { MESH_REQUEST_ABORT } from '../http/core';
 export interface RemoteScopeNode {
   name: string;
   run: (ctx: any) => Promise<Record<string, unknown>>;
+  /** The teapot marked it `guard: true`, so it guards here too. */
+  guard?: boolean;
 }
 /**
  * Local proxy for a remote route: forwards the request envelope over the link.
@@ -77,6 +79,7 @@ function bindRemote<Abort extends RequestAbort>(
 ) {
   const steps: RemoteScopeNode[] = link.manifest.steps.map((token) => ({
     name: token,
+    guard: link.manifest.guards?.includes(token),
     run: async (ctx: RemoteContext | undefined) => ({
       [token]: await link.rpc('scope', token, envelopeFrom(ctx), abortFor(ctx)),
     }),

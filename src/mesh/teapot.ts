@@ -80,8 +80,8 @@ export function controlFrameLimit(maxBodyBytes = DEFAULT_MAX_BODY_BYTES): number
  * @experimental Part of the mesh, which needs `createApp({ experimental: true })`: outside the
  * API freeze, so it may change in any release.
  */
-export function buildManifest(args: { steps: string[]; routes: RouteEntry[] }): Manifest {
-  return { steps: [...args.steps], routes: args.routes };
+export function buildManifest(args: { steps: string[]; routes: RouteEntry[]; guards?: string[] }): Manifest {
+  return { steps: [...args.steps], routes: args.routes, ...(args.guards?.length && { guards: [...args.guards] }) };
 }
 
 /** One accepted secret and the teacup it identifies; no id under a shared `secret`. */
@@ -258,6 +258,8 @@ function handleHandshake(
       v: MESH_PROTOCOL_VERSION,
       steps: deps.manifest.steps,
       routes: deps.manifest.routes,
+      guards: deps.manifest.guards,
+      maxInflight: deps.maxInflightPerPeer ?? MAX_INFLIGHT_PER_PEER,
     }),
   );
   deps.bus?.emit('mesh:connect', { name: 'teapot', scope: match.id });
@@ -338,6 +340,8 @@ async function serveStream(
   } catch (error) {
     if (signal.aborted || socket.abort.aborted) return;
     emitRpcError(deps.bus, call, scope, isHttpError(error) ? error.status : 500, error);
+    // The teacup reuses the slot on `rpc-end`, so the source is closed first. A source that threw already is.
+    await stream.cancel();
     const message = isHttpError(error) ? error.message : 'Internal Server Error';
     const end = encode({ type: 'rpc-end', id, error: message });
     await sendWhenDrained(socket, () => {
@@ -394,6 +398,8 @@ async function handleRpc(
     if (!call.reason && !socket.abort.aborted) await replyRpcError(socket, call, deps.bus, peer.id, err);
   } finally {
     peer.calls.delete(id); // one promise less on the hot path than a `.finally()` per call
+    // A cancelled call gets no answer, but its slot was taken until now: tell the teacup it is free.
+    if (call.reason && !socket.abort.aborted) void reply(socket, { type: 'rpc-end', id });
   }
 }
 
@@ -427,7 +433,8 @@ function acceptRpc(
     return;
   }
 
-  // Refuse before any work starts. The teacup turns this 503 into a `retry-after`.
+  // Refuse before any work starts. A teacup holds these calls back itself, so this is for a peer that
+  // does not. The teacup turns this 503 into a `retry-after`.
   deps.bus?.emit('mesh:rpc:error', {
     name: frame.name,
     scope: peer.id,

@@ -20,7 +20,20 @@ const emailSchema = {
 @Step({ provides: 's3', needs: ['s2'] }) class S3 { run() { return { s3: 3 }; } }
 @Step({ provides: 's4', needs: ['s3'] }) class S4 { run() { return { s4: 4 }; } }
 @Step({ provides: 's5', needs: ['s4'] }) class S5 { run() { return { s5: 5 }; } }
-const steps = [S1, S2, S3, S4, S5];
+// Independent of each other, unlike s1..s5: what a request can overlap.
+const io = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+@Step({ provides: 'f1', needs: [] }) class F1 { run() { return { f1: 1 }; } }
+@Step({ provides: 'f2', needs: [] }) class F2 { run() { return { f2: 2 }; } }
+@Step({ provides: 'f3', needs: [] }) class F3 { run() { return { f3: 3 }; } }
+@Step({ provides: 'm1', needs: [] }) class M1 { async run() { return { m1: 1 }; } }
+@Step({ provides: 'm2', needs: [] }) class M2 { async run() { return { m2: 2 }; } }
+@Step({ provides: 'm3', needs: [] }) class M3 { async run() { return { m3: 3 }; } }
+@Step({ provides: 'w1', needs: [] }) class W1 { async run() { await io(5); return { w1: 1 }; } }
+@Step({ provides: 'w2', needs: [] }) class W2 { async run() { await io(5); return { w2: 2 }; } }
+@Step({ provides: 'w3', needs: [] }) class W3 { async run() { await io(5); return { w3: 3 }; } }
+const guard = { guard: true }; // spread, so the file still type-checks against a revision without guards
+@Step({ provides: 'g1', needs: [], ...guard }) class G1 { run() { return { g1: 1 }; } }
+const steps = [S1, S2, S3, S4, S5, F1, F2, F3, M1, M2, M3, W1, W2, W3, G1];
 
 // ~8 KB of JSON: well over the 1024-byte compression threshold, and repetitive the way list
 // responses are, so the encoders do real work rather than bailing out on incompressible input.
@@ -34,6 +47,10 @@ class Bench {
   @Post('/validate') validate(@body(emailSchema) b: any) { return { email: b.email }; }
   @Get('/big') big() { return BIG; }
   @Get('/steps/5') steps5(@needs('s5') s5: number) { return { hello: 'world', s5 }; }
+  @Get('/fan/sync') fanSync(@needs('f1') a: number, @needs('f2') b: number, @needs('f3') c: number) { return { a, b, c }; }
+  @Get('/fan/async') fanAsync(@needs('m1') a: number, @needs('m2') b: number, @needs('m3') c: number) { return { a, b, c }; }
+  @Get('/fan/io') fanIo(@needs('w1') a: number, @needs('w2') b: number, @needs('w3') c: number) { return { a, b, c }; }
+  @Get('/guarded') guarded(@needs('f1') a: number, @needs('f2') b: number, @needs('g1') g: number) { return { a, b, g }; }
   // A finite stream, so autocannon can count it as one request: the per-event loop (next(), encode,
   // write, drain) runs 100 times per request, which is the path a stream change touches (#26).
   @Sse('/sse') sse() {
@@ -73,11 +90,17 @@ class BenchModule {}
 const MESH = process.env.GT_MESH === '1';
 @Step({ provides: 'remote', needs: [], export: true })
 class Remote { run() { return { remote: { ok: true } }; } }
-@Module({ mountpoint: '/', steps: [Remote] })
+const remote = (provides: string, ms = 0): Ctor => {
+  @Step({ provides, needs: [], export: true }) class R { async run() { if (ms) await io(ms); return { [provides]: 1 }; } }
+  return R;
+};
+@Module({ mountpoint: '/', steps: [Remote, remote('r1'), remote('r2'), remote('r3'), remote('q1', 5), remote('q2', 5), remote('q3', 5)] })
 class TeapotModule {}
 @Route('/')
 class MeshBench {
   @Get('/mesh') mesh(@needs('remote') remote: unknown) { return { hello: 'world', remote }; }
+  @Get('/mesh/fan') fan(@needs('r1') a: number, @needs('r2') b: number, @needs('r3') c: number) { return { a, b, c }; }
+  @Get('/mesh/io') io(@needs('q1') a: number, @needs('q2') b: number, @needs('q3') c: number) { return { a, b, c }; }
 }
 @Module({ mountpoint: '/', controllers: [MeshBench] })
 class MeshModule {}

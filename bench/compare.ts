@@ -47,6 +47,12 @@ const CASES: Case[] = [
   { name: 'param', path: '/users/42' },
   { name: 'pipeline (3 steps)', path: '/pipeline' },
   { name: 'steps5', path: '/steps/5' },
+  // Three steps that do not need each other: run one by one before #147, at the same time after it.
+  { name: 'fan-out sync', path: '/fan/sync' },
+  { name: 'fan-out async, no IO', path: '/fan/async' },
+  { name: 'fan-out 3 x 5 ms', path: '/fan/io' },
+  // A step marked `guard: true` before two independent ones. A revision without guards ignores the flag.
+  { name: 'guard + 2 steps', path: '/guarded' },
   { name: 'validate (POST)', path: '/validate', method: 'POST', body: { email: 'bench@example.com' } },
   { name: 'hello + security', path: '/hello', env: { GT_SECURE: '1' } },
   // The CORS predicate is only reached when a request carries an `Origin`, so a case that forgets
@@ -80,6 +86,10 @@ const CASES: Case[] = [
   { name: 'sse 100 events', path: '/sse' },
   // One teacup→teapot round trip per request, both in the server process (#95–#98).
   { name: 'mesh rpc (1 remote step)', path: '/mesh', env: { GT_MESH: '1' } },
+  // Three independent remote steps (#147): the round trips alone, then with 5 ms of work in each.
+  // At 100 connections that is 300 calls, past the default maxInflightPerPeer of 256: some wait (#147).
+  { name: 'mesh fan-out, no IO', path: '/mesh/fan', env: { GT_MESH: '1' } },
+  { name: 'mesh fan-out 3 x 5 ms', path: '/mesh/io', env: { GT_MESH: '1' } },
   { name: 'sse 100 events + gzip', path: '/sse', env: { GT_COMPRESS: '1' }, headers: { 'accept-encoding': 'gzip' } },
 ];
 

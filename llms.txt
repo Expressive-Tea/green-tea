@@ -6,6 +6,8 @@
 
 - The app is a graph of tokens (strings). A `@Provider({ provides: 'db' })` builds an app-scope singleton once, at boot. A `@Step({ provides: 'user', needs: ['db', 'req'] })` runs per request.
 - Order is derived from `needs`/`provides` by a topological sort. Never order things by hand.
+- Steps that do not need each other run at the same time. If B must not start before A, B `needs` A; the order of `steps: [...]` promises nothing. Return only what the step `provides` and read only what it `needs`: other keys may be dropped or not be there yet.
+- A step that may reject the request (auth, rate limit) is `@Step({ ..., guard: true })`. On the routes that run it, guards go first, one at a time, and no other step starts until they pass, except the steps a guard needs.
 - A handler declares its dependencies in its signature: `getUser(@needs('user') user, @param('id') id)`. The signature is the contract.
 - A route runs only the transitive closure of its handler's `@needs`. A step nothing on that route needs does not run.
 - The graph is validated by `createApp`: a needed token with no producer throws `handler 'x' needs 'usr' but nothing (local or mesh) provides it — did you mean 'user'?`.
@@ -33,7 +35,7 @@ class Database {
   }
 }
 
-@Step({ provides: 'user', needs: ['db', 'req'] })
+@Step({ provides: 'user', needs: ['db', 'req'], guard: true }) // may reject: runs before the other steps
 class Authenticate {
   run(ctx: any) {
     const user = ctx.db.find(ctx.headers['x-token']);
@@ -87,7 +89,7 @@ Use one entry point per file. `mountpoint: ''` mounts at the root. A controller 
 | `@Module` | `Module({ mountpoint: string; providers?: Ctor[]; steps?: Ctor[]; controllers?: Ctor[] })` | `mountpoint` is required |
 | `@Route` | `Route(prefix: string)` | marks a controller. There is no `@Controller` |
 | `@Provider` | `Provider({ provides: string; needs?: string[]; optional?: boolean })` | class has `provide(ctx)`, optional `dispose()`. No `export` option |
-| `@Step` | `Step({ provides: string; needs?: string[]; optional?: boolean; export?: boolean })` | class has `run(ctx)`. `export` is mesh-only |
+| `@Step` | `Step({ provides: string; needs?: string[]; optional?: boolean; export?: boolean; guard?: boolean })` | class has `run(ctx)`. `export` is mesh-only. `guard`: runs first, alone |
 
 ### Method decorators
 
@@ -232,7 +234,7 @@ import { Unauthorized, type Plugin } from '@green-tea/core';
 export const apiKey: Plugin = {
   name: 'api-key',
   mount(api) {
-    api.scope.add({ kind: 'step', name: 'apiKey', needs: ['req'], provides: [], run: (ctx) => {
+    api.scope.add({ kind: 'step', name: 'apiKey', needs: ['req'], provides: [], guard: true, run: (ctx) => {
       if (ctx.headers['x-api-key'] !== process.env.API_KEY) throw new Unauthorized('bad key');
       return {};
     } });

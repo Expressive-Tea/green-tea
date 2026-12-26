@@ -2,7 +2,7 @@ import type http from 'http';
 import { Bus, reportListenerErrors, type Events } from '../bus';
 import { createDefaultLogger, logRequests, type Logger } from '../logger';
 import { Container } from '../container';
-import { topoSort, topoLevels, subgraphFor, GraphNode, nearest } from '../graph';
+import { topoSort, topoLevels, guardsFirst, subgraphFor, GraphNode, nearest } from '../graph';
 import { toMermaid, toDOT, graphHtml, type GraphView } from '../graph-viz';
 import { runPipeline, runSteps, PipelineStep } from '../pipeline';
 import { createHttpServer, parseQuery, RouteDef, WsRouteDef, RequestLimits } from '../http';
@@ -111,6 +111,8 @@ interface Registry {
   routePlans: RoutePlan[];
   exportedSteps: string[];
   exportedRoutes: RouteEntry[];
+  /** What requests run, by step list. Compiled on first use; replaced when a late mesh guard changes the order. */
+  compiled: WeakMap<GraphNode[], PipelineStep[]>;
   setRunner(name: string, runner: Runner, framework?: boolean): void;
 }
 
@@ -133,6 +135,8 @@ function once(run: () => Promise<void>): () => Promise<void> {
 interface PipelineDeps {
   providedSeed(plan: RoutePlan): Promise<Record<string, unknown>>;
   planSteps(plan: RoutePlan): PipelineStep[];
+  /** Turns topo-sorted steps into what a request runs: guards first, then the rest. Call it per request. */
+  compile(steps: GraphNode[]): PipelineStep[];
   bus: Bus;
   onError?: ErrorRenderer;
   /** Where a failing `onError` is reported — the renderer's error is not the request's. */
@@ -373,8 +377,7 @@ export function createApp(opts: AppOptions): App {
   if (!opts.mesh) finalize();
 
   const providedSeed = (plan: RoutePlan) => seedProviders(container, plan);
-  const planSteps = (plan: RoutePlan) => compilePlanSteps(runners, plan);
-  const pipelineDeps: PipelineDeps = { providedSeed, planSteps, bus, onError: opts.onError, logger };
+  const pipelineDeps: PipelineDeps = { providedSeed, ...stepCompiler(registry), bus, onError: opts.onError, logger };
   let meshControl: MeshControl | undefined;
 
   // mesh teacup: connect remote teapots and splice their scopes/routes in, then finalize.
@@ -621,6 +624,7 @@ function emptyRegistry(): Registry {
     routePlans: [],
     exportedSteps: [],
     exportedRoutes: [],
+    compiled: new WeakMap(),
     setRunner,
   };
 }
@@ -700,7 +704,13 @@ function collectProviders(providers: Ctor[], origin: string, registry: Registry)
 function collectSteps(steps: Ctor[], origin: string, registry: Registry): void {
   for (const StepClass of steps) {
     const meta = getStepMeta(StepClass)!;
-    registry.stepNodes.push({ name: meta.provides, needs: meta.needs, provides: [meta.provides], origin });
+    registry.stepNodes.push({
+      name: meta.provides,
+      needs: meta.needs,
+      provides: [meta.provides],
+      origin,
+      guard: meta.guard,
+    });
     if (meta.export) registry.exportedSteps.push(meta.provides);
     const instance: any = new StepClass();
     registry.setRunner(
@@ -964,8 +974,12 @@ function mountPlugins(plugins: Plugin[] | undefined, bus: Bus, registry: Registr
 
   for (const scopeNode of extraSteps) {
     const node = { name: scopeNode.name, needs: scopeNode.needs, provides: scopeNode.provides, origin: 'plugin' };
+    if (scopeNode.kind === 'provider' && scopeNode.guard)
+      throw new Error(
+        `plugin provider '${scopeNode.name}' cannot be a guard: it runs at boot, not per request. Use a step`,
+      );
     if (scopeNode.kind === 'provider') registry.providerNodes.push(node);
-    else registry.stepNodes.push(node);
+    else registry.stepNodes.push({ ...node, guard: scopeNode.guard });
     registry.setRunner(
       scopeNode.name,
       keyedRunner(`plugin ${scopeNode.kind}`, scopeNode.name, scopeNode.provides, scopeNode.run),
@@ -1467,6 +1481,7 @@ function createRemoteTable(
 /** What a teapot's link needs to report membership back to the remote table after boot. */
 interface MembershipContext {
   mesh: MeshConfig;
+  registry: Registry;
   bus: Bus;
   logger: Logger;
   table: RemoteTable;
@@ -1530,6 +1545,7 @@ function connectMember(ctx: MembershipContext, slot: PoolSlot, url: string): Pro
     onReconnect: () => {
       if (!slot.present) return; // still booting; registration reads the manifest itself
       pool.refresh();
+      adoptLateGuards(ctx, slot);
       applyMembership(ctx, entry.name, buildAppRemote(pool).routes);
     },
     onGone: () => memberGone(ctx, slot, url),
@@ -1590,8 +1606,22 @@ function joinPool(ctx: MembershipContext, slot: PoolSlot, url: string, link: Lin
   }
 
   addMember(slot, url, link);
+  adoptLateGuards(ctx, slot);
   applyMembership(ctx, entry.name, buildAppRemote(pool).routes);
   return true;
+}
+
+/**
+ * A pool's step that became a guard after boot, by a redeploy or a new member, guards here from the
+ * next request on. The reverse is not taken: a step stays a guard until a restart.
+ */
+function adoptLateGuards({ registry, logger }: MembershipContext, { entry, pool }: PoolSlot): void {
+  for (const node of registry.stepNodes) {
+    if (node.guard || node.origin !== `mesh:${entry.name}` || !pool.manifest.guards?.includes(node.name)) continue;
+    node.guard = true;
+    registry.compiled = new WeakMap();
+    logger.info(`mesh: '${node.name}' from teapot ${entry.name} is a guard now, and runs before other steps`);
+  }
 }
 
 /**
@@ -1616,7 +1646,8 @@ function degradeUnproduced(ctx: MembershipContext, registry: Registry, absent: s
     if (produced.has(token) || seeds.has(token)) continue;
     const slot: { run?: Runner } = {};
     ctx.degraded.set(token, slot);
-    registry.stepNodes.push({ name: token, needs: [], provides: [token], origin: 'mesh:degraded' });
+    // A guard, since nobody knows whether the missing step is one: its 503 comes before any other work.
+    registry.stepNodes.push({ name: token, needs: [], provides: [token], origin: 'mesh:degraded', guard: true });
     registry.setRunner(token, (req: unknown) =>
       slot.run
         ? slot.run(req)
@@ -1830,7 +1861,7 @@ function registerPool(ctx: MembershipContext, registry: Registry, slot: PoolSlot
   const origin = `mesh:${entry.name}`;
 
   for (const step of steps) {
-    registry.stepNodes.push({ name: step.name, needs: [], provides: [step.name], origin });
+    registry.stepNodes.push({ name: step.name, needs: [], provides: [step.name], origin, guard: step.guard });
     registry.setRunner(step.name, step.run);
   }
 
@@ -1868,7 +1899,7 @@ async function spliceRemoteScopes(
     reserved,
     publish,
   );
-  const ctx: MembershipContext = { mesh, bus, logger, table, degraded: new Map(), waiting: new Set() };
+  const ctx: MembershipContext = { mesh, registry, bus, logger, table, degraded: new Map(), waiting: new Set() };
   const slots: PoolSlot[] = entries.map((entry) => ({
     entry,
     pool: createPool(entry.name, entry.balance),
@@ -2134,7 +2165,7 @@ function buildMeshControl(
     maxBodyBytes?: number;
   },
 ): MeshControl | undefined {
-  const { exportedSteps, exportedRoutes, routePlans, runners } = registry;
+  const { exportedSteps, exportedRoutes, routePlans } = registry;
   const hasExports = exportedSteps.length || exportedRoutes.length;
 
   if (hasExports && !hasMeshSecret(mesh)) {
@@ -2148,8 +2179,14 @@ function buildMeshControl(
   if (cap !== undefined && !(Number.isInteger(cap) && cap > 0))
     throw new Error(`mesh.maxInflightPerPeer must be a positive integer, got ${String(cap)}`);
   const { container, orderedProviders, orderedSteps } = deps;
-  const { bus, providedSeed, planSteps, onError, logger } = deps.deps;
-  const manifest = buildManifest({ steps: exportedSteps, routes: exportedRoutes });
+  const { bus, providedSeed, planSteps, compile, onError, logger } = deps.deps;
+  const manifest = buildManifest({
+    steps: exportedSteps,
+    routes: exportedRoutes,
+    guards: deps.orderedSteps
+      .filter((node) => node.guard && exportedSteps.includes(node.name))
+      .map((node) => node.name),
+  });
 
   // Each exported step runs with only what it needs: its own closure of providers and steps, sliced
   // once here like a route's. Running every step on every call (#85) fired unexported side effects
@@ -2160,9 +2197,7 @@ function buildMeshControl(
     exportedSteps.map((token) => {
       const closure = new Set(subgraphFor([token], ordered));
       const providers = orderedProviders.filter((node) => closure.has(node));
-      const steps = orderedSteps
-        .filter((node) => closure.has(node))
-        .map((step) => ({ name: step.name, origin: step.origin, run: runners.get(step.name)! }));
+      const steps = orderedSteps.filter((node) => closure.has(node));
 
       return [token, { providers, steps }] as const;
     }),
@@ -2179,7 +2214,7 @@ function buildMeshControl(
     // The caller's identity, adopted rather than replaced — the same rule an incoming
     // `x-request-id` gets, applied at the process boundary where it matters most. No `route`:
     // resolving a scope is not a route, and inventing one would put a token in a route label.
-    const context = await runSteps(steps, seed, bus, {
+    const context = await runSteps(compile(steps), seed, bus, {
       requestId: env.correlation?.requestId,
       traceId: env.correlation?.traceId,
       method: env.method,
@@ -2712,12 +2747,48 @@ async function seedProviders(container: Container, plan: RoutePlan): Promise<Rec
   return provided;
 }
 
-/** Resolves a route's step nodes into runnable pipeline steps, failing if any runner is missing. */
-function compilePlanSteps(runners: Map<string, Runner>, plan: RoutePlan): PipelineStep[] {
-  return plan.steps.map((step) => {
-    const runner = runners.get(step.name);
-    if (!runner) throw new Error(`no runner registered for step '${step.name}'`);
-    return { name: step.name, origin: step.origin, run: runner };
+/** Compiles step nodes into what a request runs, once per list. */
+function stepCompiler(registry: Registry): Pick<PipelineDeps, 'planSteps' | 'compile'> {
+  // Compiled on the first request rather than here: the runners are only complete after boot.
+  const compile = (nodes: GraphNode[]): PipelineStep[] => {
+    let steps = registry.compiled.get(nodes);
+    if (!steps) registry.compiled.set(nodes, (steps = compileSteps(registry.runners, nodes)));
+    return steps;
+  };
+
+  return { compile, planSteps: (plan) => compile(plan.steps) };
+}
+
+/** Puts the guards first and works out which of the other steps can overlap; fails if a runner is missing. */
+function compileSteps(runners: Map<string, Runner>, nodes: GraphNode[]): PipelineStep[] {
+  const { order, guarded } = guardsFirst(nodes);
+
+  return order.map((node, index) => {
+    const run = runners.get(node.name);
+    if (!run) throw new Error(`no runner registered for step '${node.name}'`);
+    const later = order.slice(index + 1);
+    const needsAny = (candidate: GraphNode, tokens: Iterable<string>): boolean =>
+      [...tokens].some((token) => candidate.needs.includes(token));
+    const downstream = new Set(node.provides);
+    // `later` is in dependency order, so one pass finds everything that waits for this step.
+    const waiting = later.filter((candidate) => {
+      const waits = needsAny(candidate, downstream);
+      if (waits) for (const token of candidate.provides) downstream.add(token);
+      return waits;
+    });
+    // Fixed per route, not by what happened to be pending, so a request never depends on timing.
+    const related = new Set([node, ...waiting, ...subgraphFor(node.needs, order)]);
+    const concurrent = index >= guarded && order.slice(guarded).some((other) => !related.has(other));
+
+    return {
+      name: node.name,
+      origin: node.origin,
+      run,
+      // The guard phase is serial: nothing overlaps a guard or a step it needs.
+      overlaps: index >= guarded && waiting.length < later.length,
+      dependents: later.filter((next) => needsAny(next, node.provides)).map((next) => order.indexOf(next)),
+      merges: concurrent ? node.provides : undefined,
+    };
   });
 }
 

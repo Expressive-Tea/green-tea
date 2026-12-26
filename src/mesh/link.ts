@@ -30,7 +30,7 @@ export interface AppLink extends Link {
   rpc(kind: 'scope' | 'route', name: string, ctx: RequestEnvelope, abort?: RequestAbort): Promise<unknown>;
   /** Whether a session is adopted right now, so an RPC would go out instead of answering 503. */
   up(): boolean;
-  /** RPCs sent and not yet settled, which `least-inflight` balancing reads (#104). */
+  /** RPCs not yet settled, waiting for a slot included, which `least-inflight` balancing reads (#104). */
   inflight(): number;
 }
 
@@ -109,6 +109,64 @@ type PendingEntry = {
   correlation: RequestEnvelope['correlation'];
 };
 
+type RpcReqFrame = Extract<Frame, { type: 'rpc-req' }>;
+
+/** Calls held back per slot the teapot has. Past that the teacup is overloaded, and waiting only hides it. */
+const WAITING_PER_SLOT = 4;
+
+/**
+ * A link's unsettled calls, by id. The teapot refuses a peer's calls past `maxInflightPerPeer`, so
+ * the ones that do not fit wait here, in order, and go out as slots free up. A route whose remote
+ * steps overlap (#147) holds several slots, so it reaches the limit with few clients.
+ */
+class PendingCalls extends Map<string, PendingEntry> {
+  /** The teapot's limit; none when it did not announce one. */
+  slots = Infinity;
+  /** Registered above but not sent yet. */
+  readonly waiting = new Map<string, RpcReqFrame>();
+  /** Given up here and still running on the teapot, which holds their slots until it says so. */
+  readonly cancelled = new Set<string>();
+
+  constructor(readonly obs: { bus?: Bus; url: string }) {
+    super();
+  }
+
+  full(): boolean {
+    return this.size - this.waiting.size + this.cancelled.size >= this.slots;
+  }
+
+  /** Whether waiting makes sense: there is room, and some slot is not held by an open stream. */
+  canWait(): boolean {
+    if (this.waiting.size >= this.slots * WAITING_PER_SLOT) return false;
+    if (this.cancelled.size) return true;
+    for (const [id, entry] of this) if (!entry.stream && !this.waiting.has(id)) return true;
+    return false;
+  }
+
+  /** The teapot is done with a call: send what was waiting for its slot. */
+  release(id: string, socket: WsSocket): void {
+    if (this.cancelled.size) this.cancelled.delete(id);
+
+    for (const [next, frame] of this.waiting) {
+      if (this.full()) return;
+      this.waiting.delete(next);
+      sendRpcRequest(socket, this, frame);
+    }
+  }
+
+  /** The session is over, and every slot with it. */
+  reset(): void {
+    this.clear();
+    this.waiting.clear();
+    this.cancelled.clear();
+  }
+}
+
+const noSlot = (name: string): HttpError =>
+  new HttpError(503, `mesh: too many concurrent calls to the teapot: '${name}' got no slot`, undefined, {
+    'retry-after': '1',
+  });
+
 /**
  * The `mesh:rpc` / `mesh:rpc:error` payload for one call (#97). A plain function over plain fields:
  * a closure per call measured ~4% of mesh RPC throughput, for events most apps never listen to.
@@ -145,7 +203,7 @@ function abortSource(abort: RequestAbort | undefined): AbortSource | null | unde
 
 /** Per-link state for noticing Node and Deno clients that left while their RPC waits. */
 interface ClientSweep {
-  pending: Map<string, PendingEntry>;
+  pending: PendingCalls;
   state: LinkState;
   obs: { bus?: Bus; url: string };
   timer: ReturnType<typeof setInterval> | undefined;
@@ -204,10 +262,13 @@ function isAborted(abort: AbortSource | undefined): boolean {
   return 'signal' in abort ? abort.signal.aborted : abort.destroyed;
 }
 
-function sendCancel(socket: WsSocket, id: string): void {
+function sendCancel(pending: PendingCalls, socket: WsSocket, id: string): void {
   // A cancel must also be able to overtake RPC requests held by socket backpressure.
   try {
-    if (socket.isOpen) socket.send(encode({ type: 'cancel', id }));
+    if (!socket.isOpen) return;
+    // Only a teapot that announced its limit says when a cancelled call is over.
+    if (pending.slots !== Infinity) pending.cancelled.add(id);
+    socket.send(encode({ type: 'cancel', id }));
   } catch {
     /* the RPC is already settled if the socket closed during cancellation */
   }
@@ -226,6 +287,8 @@ interface LinkState {
 interface Session {
   socket: WsSocket;
   manifest: Manifest;
+  /** The teapot's limit on this peer's calls; Infinity when it did not announce one. */
+  slots: number;
   heartbeat: { stop: () => void; markAlive: () => void };
 }
 
@@ -238,7 +301,7 @@ const DEFAULT_MAX_DELAY_MS = 30_000;
  * tells a caller it may retry and an operator where to look. A bare Error renders as a 500.
  */
 function rejectAllPending(
-  pending: Map<string, PendingEntry>,
+  pending: PendingCalls,
   reason: string,
   headers?: Record<string, string>,
   obs?: { bus?: Bus; url: string },
@@ -252,27 +315,49 @@ function rejectAllPending(
     else entry.reject(error);
   }
 
-  pending.clear();
+  pending.reset();
 }
 
-function sendRpcRequest(
-  socket: WsSocket,
-  pending: Map<string, PendingEntry>,
-  frame: Extract<Frame, { type: 'rpc-req' }>,
-): void {
+function encodeRequest(frame: RpcReqFrame): string {
+  try {
+    return encode(frame);
+  } catch {
+    throw new HttpError(500, `mesh cannot send the request for '${frame.name}': it holds a value JSON cannot carry`);
+  }
+}
+
+function sendRpcRequest(socket: WsSocket, pending: PendingCalls, frame: RpcReqFrame): void {
   // A queued request must be checked again at drain, since it may already have timed out.
   try {
-    if (!trySendFrame(socket, frame, encode))
-      void sendWhenDrained(socket, () => (pending.has(frame.id) ? encode(frame) : undefined));
-  } catch {
-    // As on the queued path, the socket closing or the timeout will settle a failed send.
+    if (trySendFrame(socket, frame, encodeRequest)) return;
+    void sendWhenDrained(socket, () => {
+      if (pending.has(frame.id)) return encodeRequest(frame);
+      pending.release(frame.id, socket); // the teapot never sees it, so it will not free its slot
+      return undefined;
+    }).catch((error) => unsendable(pending, frame.id, socket, error));
+  } catch (error) {
+    unsendable(pending, frame.id, socket, error);
   }
+}
+
+/** A request that cannot be encoded never reaches the teapot: fail it now and pass its slot on. */
+function unsendable(pending: PendingCalls, id: string, socket: WsSocket, error: unknown): void {
+  // Any other failure is the socket's: it closing, or the timeout, will settle the call.
+  if (!(error instanceof HttpError)) return;
+  const entry = pending.get(id);
+  if (!entry) return;
+  pending.delete(id);
+  releasePending(entry);
+  const { bus, url } = pending.obs;
+  bus?.emit('mesh:rpc:error', { ...rpcEvent(entry, url), status: error.status, error });
+  entry.reject(error);
+  pending.release(id, socket);
 }
 
 /** Register one RPC in `pending` by id, send its request, and reject it on timeout. */
 function sendRpc(
   socket: WsSocket | undefined,
-  pending: Map<string, PendingEntry>,
+  pending: PendingCalls,
   id: string,
   kind: 'scope' | 'route',
   name: string,
@@ -296,6 +381,18 @@ function sendRpc(
   // window a reconnecting link sits in: down, and answering immediately.
   if (!socket?.isOpen) {
     return Promise.reject(new HttpError(503, `mesh link is down: cannot resolve '${name}'`, undefined, downHeaders()));
+  }
+
+  const full = pending.full();
+
+  if (full && !pending.canWait()) {
+    const error = noSlot(name);
+    obs?.bus?.emit('mesh:rpc:error', {
+      ...rpcEvent({ name, started: 0, correlation: ctx.correlation }, obs.url),
+      status: error.status,
+      error,
+    });
+    return Promise.reject(error);
   }
 
   const started = observed(obs?.bus) ? performance.now() : 0;
@@ -325,7 +422,9 @@ function sendRpc(
       source.addEventListener('abort', onAbort);
     }
 
-    sendRpcRequest(socket, pending, { type: 'rpc-req', id, kind, name, ctx });
+    const frame: RpcReqFrame = { type: 'rpc-req', id, kind, name, ctx };
+    if (full) pending.waiting.set(id, frame);
+    else sendRpcRequest(socket, pending, frame);
   });
 }
 
@@ -334,7 +433,7 @@ function sendRpc(
  * away (499). Either way the teapot is told to stop through a cancel frame (#99).
  */
 function expireRpc(
-  pending: Map<string, PendingEntry>,
+  pending: PendingCalls,
   id: string,
   socket: WsSocket,
   obs: { bus?: Bus; url: string } | undefined,
@@ -342,22 +441,25 @@ function expireRpc(
   const entry = pending.get(id);
   if (!entry) return;
   pending.delete(id);
+  const unsent = pending.waiting.delete(id);
   releasePending(entry);
 
   if (entry.stream) {
     entry.stream.end();
-    sendCancel(socket, id);
+    sendCancel(pending, socket, id);
     return;
   }
 
   // 504: the link is alive but the teapot did not answer in time — a gateway timeout, which is a
-  // different operational story from a link that is down.
+  // different operational story from a link that is down, or from a call that never got a slot.
   const error = isAborted(entry.abort)
     ? new HttpError(499, 'mesh client disconnected')
-    : new HttpError(504, `mesh rpc timeout: ${entry.name}`);
+    : unsent
+      ? noSlot(entry.name)
+      : new HttpError(504, `mesh rpc timeout: ${entry.name}`);
   obs?.bus?.emit('mesh:rpc:error', { ...rpcEvent(entry, obs.url), status: error.status, error });
   entry.reject(error);
-  sendCancel(socket, id);
+  if (!unsent) sendCancel(pending, socket, id);
 }
 
 /** Settle a pending RPC from its `rpc-res` frame — resolve on ok, reject (and emit) on error. */
@@ -373,7 +475,7 @@ function settleRpcResponse(hs: Handshake, frame: Extract<Frame, { type: 'rpc-res
     const stream = new MeshStreamReader(socket, id, () => {
       if (!pending.delete(id)) return;
       releasePending(entry);
-      sendCancel(socket, id);
+      sendCancel(pending, socket, id);
     });
     entry.stream = stream;
     if (entry.started) bus?.emit('mesh:rpc', rpcEvent(entry, url));
@@ -463,7 +565,7 @@ function startHeartbeat(socket: WsSocket, everyMs: number): { stop: () => void; 
 interface Handshake {
   url: string;
   socket: WsSocket;
-  pending: Map<string, PendingEntry>;
+  pending: PendingCalls;
   bus?: Bus;
   resolve: (session: Session) => void;
   reject: (error: unknown) => void;
@@ -489,7 +591,12 @@ function settleManifest(frame: Extract<Frame, { type: 'manifest' }>, hs: Handsha
   // `mesh:connect` is emitted by the caller, not here: a reconnect whose manifest no longer backs
   // the graph is refused after this point, and announcing a connection we are about to hang up on
   // would tell an operator the opposite of what happened.
-  hs.resolve({ socket: hs.socket, manifest: { steps: frame.steps, routes: frame.routes }, heartbeat });
+  hs.resolve({
+    socket: hs.socket,
+    manifest: { steps: frame.steps, routes: frame.routes, guards: frame.guards },
+    slots: frame.maxInflight ?? Infinity,
+    heartbeat,
+  });
 }
 
 /** Consume the session's inbound frames until it closes, settling the handshake then each RPC. */
@@ -507,6 +614,10 @@ async function readFrames(hs: Handshake): Promise<void> {
     else if (frame.type === 'pong') hs.onPong();
     else if (frame.type === 'rpc-res') settleRpcResponse(hs, frame);
     else if (frame.type === 'rpc-chunk' || frame.type === 'rpc-end') settleStreamFrame(hs, frame);
+
+    // An answer that opens a stream keeps its slot until the stream's `rpc-end`.
+    if (frame.type === 'rpc-end' || (frame.type === 'rpc-res' && !('stream' in frame)))
+      hs.pending.release(frame.id, hs.socket);
   }
 }
 
@@ -516,7 +627,7 @@ interface SessionArgs {
   secret: string;
   timeoutMs: number;
   heartbeatMs: number;
-  pending: Map<string, PendingEntry>;
+  pending: PendingCalls;
   bus?: Bus;
   Ctor?: SocketCtor;
   onEnd: () => void;
@@ -697,7 +808,8 @@ function refuseSession(
 /**
  * A session was adopted. When it is a returning one: take its routes (D15), and its steps too under
  * `'reconcile'`, which is what lets a pool stop sending a step to a member that dropped it (#106).
- * Under `'refuse'` the boot steps stay, since the session was only adopted because it has them.
+ * Under `'refuse'` the boot steps stay, since the session was only adopted because it has them. Its
+ * guards are always taken: a step that became one must guard here too.
  */
 function reconnected(
   returning: boolean,
@@ -707,7 +819,8 @@ function reconnected(
   reconciles: boolean,
 ): void {
   if (!returning) return;
-  link.manifest = { steps: reconciles ? returned.steps : link.manifest.steps, routes: returned.routes };
+  const { steps } = reconciles ? returned : link.manifest;
+  link.manifest = { steps, guards: returned.guards, routes: returned.routes };
   onReconnect?.(link.manifest);
 }
 
@@ -766,13 +879,13 @@ export function connectAppLink(args: Parameters<typeof connectLink>[0]): Promise
   const timeoutMs = args.timeoutMs ?? 30_000;
   const heartbeatMs = args.heartbeatMs ?? HEARTBEAT_MS;
   const bounds = backoffBounds(args.reconnect);
-  const pending = new Map<string, PendingEntry>();
   const state: LinkState = { socket: undefined, closed: false, retry: undefined, retryAt: undefined };
   let refusalLogged = '';
   let adopted = false; // a session was adopted at least once, so the link has something to lose
 
   const downHeaders = (): Record<string, string> | undefined => retryAfter(state, bounds !== undefined);
   const obs = { bus: args.bus, url: args.url }; // one per link, not one per RPC
+  const pending = new PendingCalls(obs);
   const sweep: ClientSweep = { pending, state, obs, timer: undefined, gen: 0 };
   const giveUp = (): void => stopForGood(state, args.onGone);
   const reconciles = args.onManifestChange === 'reconcile';
@@ -846,6 +959,7 @@ export function connectAppLink(args: Parameters<typeof connectLink>[0]): Promise
 
     refusalLogged = '';
     state.socket = session.socket;
+    pending.slots = session.slots;
     const returning = adopted;
     adopted = true;
     args.bus?.emit('mesh:connect', { name: args.url, url: args.url });
