@@ -109,6 +109,15 @@ describe('steps run as a tree', () => {
     expect(await seen({ a: { run: extra('a', 1) }, c: { needs: ['a'] } }, ['c'])).toHaveProperty('x', 'a');
   });
 
+  it('an override that returns nothing, or sets the context itself, still works on steps that overlap', async () => {
+    for (const [override, a] of [[() => undefined, undefined], [(ctx: any) => { ctx.a = 1; }, 1], [(ctx: any) => { ctx.a = 1; return {}; }, 1]] as const) {
+      const t = build({ a: {}, b: {} }, ['a', 'b'], { overrides: { a: override } });
+      const res = await t.get();
+      expect(res.status).toBe(200);
+      expect(((await res.json()) as any).a ?? undefined).toBe(a);
+    }
+  });
+
   it('each step reports its own duration', async () => {
     const { get, app } = build({ a: { run: slow(40) }, b: { run: slow(5) } }, ['a', 'b']);
     const ms: Record<string, number> = {};
@@ -195,6 +204,35 @@ describe('guard: true over the mesh', () => {
     await other.app.ready();
     expect((await other.get()).status).toBe(401);
     expect(remote).toEqual(['+auth']);
+  });
+
+  it.each(['refuse', 'reconcile'] as const)('a step that becomes a guard on a redeploy guards the teacup too (%s)', async (onManifestChange) => {
+    const port = await freePort();
+    const serve = async (spec: any) => {
+      @Module({ mountpoint: '/', steps: stepsOf({ auth: { export: true, ...spec } }, []) }) class Pot {}
+      const app: any = createApp({ modules: [Pot], experimental: true, mesh: { secret: 's' }, logger: quiet });
+      apps.push(app);
+      await app.listen(port);
+      return app;
+    };
+    const before = await serve({});
+
+    const mesh = {
+      teapots: [{ url: `ws://127.0.0.1:${port}/__mesh__/control`, secret: 's' }],
+      reconnect: { initialDelayMs: 20, maxDelayMs: 20 },
+      onManifestChange,
+    };
+    const cup = build({ charge: {} }, ['charge', 'auth'], { experimental: true, mesh });
+    await cup.app.ready();
+    expect((await cup.get()).status).toBe(200);
+    cup.log.length = 0;
+
+    const back = new Promise<void>((resolve) => cup.app.bus.on('mesh:connect', () => resolve()));
+    await before.close();
+    await serve({ guard: true, run: no(401, 2) });
+    await back;
+    expect((await cup.get()).status).toBe(401);
+    expect(cup.log).toEqual([]);
   });
 
   it('a manifest with malformed guards is refused', () => {

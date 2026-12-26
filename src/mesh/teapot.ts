@@ -340,6 +340,8 @@ async function serveStream(
   } catch (error) {
     if (signal.aborted || socket.abort.aborted) return;
     emitRpcError(deps.bus, call, scope, isHttpError(error) ? error.status : 500, error);
+    // The teacup reuses the slot on `rpc-end`, so the source is closed first. A source that threw already is.
+    await stream.cancel();
     const message = isHttpError(error) ? error.message : 'Internal Server Error';
     const end = encode({ type: 'rpc-end', id, error: message });
     await sendWhenDrained(socket, () => {

@@ -127,6 +127,10 @@ class PendingCalls extends Map<string, PendingEntry> {
   /** Given up here and still running on the teapot, which holds their slots until it says so. */
   readonly cancelled = new Set<string>();
 
+  constructor(readonly obs: { bus?: Bus; url: string }) {
+    super();
+  }
+
   full(): boolean {
     return this.size - this.waiting.size + this.cancelled.size >= this.slots;
   }
@@ -314,18 +318,40 @@ function rejectAllPending(
   pending.reset();
 }
 
+function encodeRequest(frame: RpcReqFrame): string {
+  try {
+    return encode(frame);
+  } catch {
+    throw new HttpError(500, `mesh cannot send the request for '${frame.name}': it holds a value JSON cannot carry`);
+  }
+}
+
 function sendRpcRequest(socket: WsSocket, pending: PendingCalls, frame: RpcReqFrame): void {
   // A queued request must be checked again at drain, since it may already have timed out.
   try {
-    if (trySendFrame(socket, frame, encode)) return;
+    if (trySendFrame(socket, frame, encodeRequest)) return;
     void sendWhenDrained(socket, () => {
-      if (pending.has(frame.id)) return encode(frame);
+      if (pending.has(frame.id)) return encodeRequest(frame);
       pending.release(frame.id, socket); // the teapot never sees it, so it will not free its slot
       return undefined;
-    });
-  } catch {
-    // As on the queued path, the socket closing or the timeout will settle a failed send.
+    }).catch((error) => unsendable(pending, frame.id, socket, error));
+  } catch (error) {
+    unsendable(pending, frame.id, socket, error);
   }
+}
+
+/** A request that cannot be encoded never reaches the teapot: fail it now and pass its slot on. */
+function unsendable(pending: PendingCalls, id: string, socket: WsSocket, error: unknown): void {
+  // Any other failure is the socket's: it closing, or the timeout, will settle the call.
+  if (!(error instanceof HttpError)) return;
+  const entry = pending.get(id);
+  if (!entry) return;
+  pending.delete(id);
+  releasePending(entry);
+  const { bus, url } = pending.obs;
+  bus?.emit('mesh:rpc:error', { ...rpcEvent(entry, url), status: error.status, error });
+  entry.reject(error);
+  pending.release(id, socket);
 }
 
 /** Register one RPC in `pending` by id, send its request, and reject it on timeout. */
@@ -782,7 +808,8 @@ function refuseSession(
 /**
  * A session was adopted. When it is a returning one: take its routes (D15), and its steps too under
  * `'reconcile'`, which is what lets a pool stop sending a step to a member that dropped it (#106).
- * Under `'refuse'` the boot steps stay, since the session was only adopted because it has them.
+ * Under `'refuse'` the boot steps stay, since the session was only adopted because it has them. Its
+ * guards are always taken: a step that became one must guard here too.
  */
 function reconnected(
   returning: boolean,
@@ -792,8 +819,8 @@ function reconnected(
   reconciles: boolean,
 ): void {
   if (!returning) return;
-  const { steps, guards } = reconciles ? returned : link.manifest;
-  link.manifest = { steps, guards, routes: returned.routes };
+  const { steps } = reconciles ? returned : link.manifest;
+  link.manifest = { steps, guards: returned.guards, routes: returned.routes };
   onReconnect?.(link.manifest);
 }
 
@@ -852,13 +879,13 @@ export function connectAppLink(args: Parameters<typeof connectLink>[0]): Promise
   const timeoutMs = args.timeoutMs ?? 30_000;
   const heartbeatMs = args.heartbeatMs ?? HEARTBEAT_MS;
   const bounds = backoffBounds(args.reconnect);
-  const pending = new PendingCalls();
   const state: LinkState = { socket: undefined, closed: false, retry: undefined, retryAt: undefined };
   let refusalLogged = '';
   let adopted = false; // a session was adopted at least once, so the link has something to lose
 
   const downHeaders = (): Record<string, string> | undefined => retryAfter(state, bounds !== undefined);
   const obs = { bus: args.bus, url: args.url }; // one per link, not one per RPC
+  const pending = new PendingCalls(obs);
   const sweep: ClientSweep = { pending, state, obs, timer: undefined, gen: 0 };
   const giveUp = (): void => stopForGood(state, args.onGone);
   const reconciles = args.onManifestChange === 'reconcile';

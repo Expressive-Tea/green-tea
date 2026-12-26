@@ -53,6 +53,8 @@ async function serveTeapot(cap: number, ms = 60) {
   class Streams {
     @Sse('/tick', { export: true })
     async *tick() { while (true) { yield 1; await wait(10); } }
+    @Sse('/big', { export: true })
+    async *big() { try { yield 'x'.repeat(8_000_000); } finally { await wait(100); } }
   }
   @Module({ mountpoint: '/', steps: [Work], controllers: [Streams] })
   class M {}
@@ -116,6 +118,28 @@ describe('calls past the teapot\'s limit wait on the teacup (#147)', () => {
     expect(await first).toBe(200);
     expect(await status(link.rpc('scope', 'work', env))).toBe(200);
     expect(seen.started).toBe(2);
+  });
+
+  it('a request JSON cannot carry fails at once and holds no slot, sent or waiting', async () => {
+    const { seen, url } = await serveTeapot(1);
+    const link = await linkTo(url, { timeoutMs: 2000 });
+    const poison = { ...env, body: { n: BigInt(1) } };
+    const status = (call: Promise<unknown>) => call.then(() => 200, (e) => e.status);
+
+    expect(await status(link.rpc('scope', 'work', poison))).toBe(500);
+    const calls = [env, poison, env].map((ctx) => status(link.rpc('scope', 'work', ctx)));
+    expect(await Promise.all(calls)).toEqual([200, 500, 200]);
+    expect(seen).toMatchObject({ started: 2, refused: 0 });
+    expect((link as any).inflight()).toBe(0);
+  });
+
+  it('a stream that fails is closed before its slot is reused', async () => {
+    const { seen, url } = await serveTeapot(1);
+    const link = await linkTo(url);
+    const { stream } = (await link.rpc('route', '/s/big', env)) as { stream: AsyncIterable<unknown> };
+    await expect(stream[Symbol.asyncIterator]().next()).rejects.toThrow();
+    await link.rpc('scope', 'work', env);
+    expect(seen.refused).toBe(0);
   });
 
   it('does not wait behind open streams, and a closed stream gives its slot back', async () => {

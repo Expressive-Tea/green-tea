@@ -111,6 +111,8 @@ interface Registry {
   routePlans: RoutePlan[];
   exportedSteps: string[];
   exportedRoutes: RouteEntry[];
+  /** What requests run, by step list. Compiled on first use; replaced when a late mesh guard changes the order. */
+  compiled: WeakMap<GraphNode[], PipelineStep[]>;
   setRunner(name: string, runner: Runner, framework?: boolean): void;
 }
 
@@ -133,7 +135,7 @@ function once(run: () => Promise<void>): () => Promise<void> {
 interface PipelineDeps {
   providedSeed(plan: RoutePlan): Promise<Record<string, unknown>>;
   planSteps(plan: RoutePlan): PipelineStep[];
-  /** Turns topo-sorted steps into what a request runs: guards first, then the rest. */
+  /** Turns topo-sorted steps into what a request runs: guards first, then the rest. Call it per request. */
   compile(steps: GraphNode[]): PipelineStep[];
   bus: Bus;
   onError?: ErrorRenderer;
@@ -375,7 +377,7 @@ export function createApp(opts: AppOptions): App {
   if (!opts.mesh) finalize();
 
   const providedSeed = (plan: RoutePlan) => seedProviders(container, plan);
-  const pipelineDeps: PipelineDeps = { providedSeed, ...stepCompiler(runners), bus, onError: opts.onError, logger };
+  const pipelineDeps: PipelineDeps = { providedSeed, ...stepCompiler(registry), bus, onError: opts.onError, logger };
   let meshControl: MeshControl | undefined;
 
   // mesh teacup: connect remote teapots and splice their scopes/routes in, then finalize.
@@ -622,6 +624,7 @@ function emptyRegistry(): Registry {
     routePlans: [],
     exportedSteps: [],
     exportedRoutes: [],
+    compiled: new WeakMap(),
     setRunner,
   };
 }
@@ -1478,6 +1481,7 @@ function createRemoteTable(
 /** What a teapot's link needs to report membership back to the remote table after boot. */
 interface MembershipContext {
   mesh: MeshConfig;
+  registry: Registry;
   bus: Bus;
   logger: Logger;
   table: RemoteTable;
@@ -1541,6 +1545,7 @@ function connectMember(ctx: MembershipContext, slot: PoolSlot, url: string): Pro
     onReconnect: () => {
       if (!slot.present) return; // still booting; registration reads the manifest itself
       pool.refresh();
+      adoptLateGuards(ctx, slot);
       applyMembership(ctx, entry.name, buildAppRemote(pool).routes);
     },
     onGone: () => memberGone(ctx, slot, url),
@@ -1601,8 +1606,22 @@ function joinPool(ctx: MembershipContext, slot: PoolSlot, url: string, link: Lin
   }
 
   addMember(slot, url, link);
+  adoptLateGuards(ctx, slot);
   applyMembership(ctx, entry.name, buildAppRemote(pool).routes);
   return true;
+}
+
+/**
+ * A pool's step that became a guard after boot, by a redeploy or a new member, guards here from the
+ * next request on. The reverse is not taken: a step stays a guard until a restart.
+ */
+function adoptLateGuards({ registry, logger }: MembershipContext, { entry, pool }: PoolSlot): void {
+  for (const node of registry.stepNodes) {
+    if (node.guard || node.origin !== `mesh:${entry.name}` || !pool.manifest.guards?.includes(node.name)) continue;
+    node.guard = true;
+    registry.compiled = new WeakMap();
+    logger.info(`mesh: '${node.name}' from teapot ${entry.name} is a guard now, and runs before other steps`);
+  }
 }
 
 /**
@@ -1880,7 +1899,7 @@ async function spliceRemoteScopes(
     reserved,
     publish,
   );
-  const ctx: MembershipContext = { mesh, bus, logger, table, degraded: new Map(), waiting: new Set() };
+  const ctx: MembershipContext = { mesh, registry, bus, logger, table, degraded: new Map(), waiting: new Set() };
   const slots: PoolSlot[] = entries.map((entry) => ({
     entry,
     pool: createPool(entry.name, entry.balance),
@@ -2160,7 +2179,7 @@ function buildMeshControl(
   if (cap !== undefined && !(Number.isInteger(cap) && cap > 0))
     throw new Error(`mesh.maxInflightPerPeer must be a positive integer, got ${String(cap)}`);
   const { container, orderedProviders, orderedSteps } = deps;
-  const { bus, providedSeed, planSteps, onError, logger } = deps.deps;
+  const { bus, providedSeed, planSteps, compile, onError, logger } = deps.deps;
   const manifest = buildManifest({
     steps: exportedSteps,
     routes: exportedRoutes,
@@ -2178,7 +2197,7 @@ function buildMeshControl(
     exportedSteps.map((token) => {
       const closure = new Set(subgraphFor([token], ordered));
       const providers = orderedProviders.filter((node) => closure.has(node));
-      const steps = deps.deps.compile(orderedSteps.filter((node) => closure.has(node)));
+      const steps = orderedSteps.filter((node) => closure.has(node));
 
       return [token, { providers, steps }] as const;
     }),
@@ -2195,7 +2214,7 @@ function buildMeshControl(
     // The caller's identity, adopted rather than replaced — the same rule an incoming
     // `x-request-id` gets, applied at the process boundary where it matters most. No `route`:
     // resolving a scope is not a route, and inventing one would put a token in a route label.
-    const context = await runSteps(steps, seed, bus, {
+    const context = await runSteps(compile(steps), seed, bus, {
       requestId: env.correlation?.requestId,
       traceId: env.correlation?.traceId,
       method: env.method,
@@ -2728,19 +2747,16 @@ async function seedProviders(container: Container, plan: RoutePlan): Promise<Rec
   return provided;
 }
 
-/** Compiles step nodes into what a request runs, once per route. */
-function stepCompiler(runners: Map<string, Runner>): Pick<PipelineDeps, 'planSteps' | 'compile'> {
-  const compile = (steps: GraphNode[]): PipelineStep[] => compileSteps(runners, steps);
-  // Compiled on a route's first request rather than here: the runners are only complete after boot.
-  const compiled = new WeakMap<RoutePlan, PipelineStep[]>();
-
-  const planSteps = (plan: RoutePlan): PipelineStep[] => {
-    let steps = compiled.get(plan);
-    if (!steps) compiled.set(plan, (steps = compile(plan.steps)));
+/** Compiles step nodes into what a request runs, once per list. */
+function stepCompiler(registry: Registry): Pick<PipelineDeps, 'planSteps' | 'compile'> {
+  // Compiled on the first request rather than here: the runners are only complete after boot.
+  const compile = (nodes: GraphNode[]): PipelineStep[] => {
+    let steps = registry.compiled.get(nodes);
+    if (!steps) registry.compiled.set(nodes, (steps = compileSteps(registry.runners, nodes)));
     return steps;
   };
 
-  return { compile, planSteps };
+  return { compile, planSteps: (plan) => compile(plan.steps) };
 }
 
 /** Puts the guards first and works out which of the other steps can overlap; fails if a runner is missing. */

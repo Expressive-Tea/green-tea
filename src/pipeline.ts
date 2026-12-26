@@ -61,8 +61,9 @@ export function isStreamResult(result: PipelineResult): result is StreamResult {
 
 /** Merges a step's output into the context: all of it, or the declared keys when the step can overlap another. */
 function mergeOutput(context: any, step: PipelineStep, output: any): void {
-  if (step.merges) for (const key of step.merges) context[key] = output[key];
-  else Object.assign(context, output);
+  if (!step.merges) Object.assign(context, output);
+  // `overrides` are not checked for what they return, and `Object.assign` accepts nothing at all.
+  else if (output != null) for (const key of step.merges) if (key in Object(output)) context[key] = output[key];
 }
 
 /**

@@ -38,11 +38,17 @@ npm treats versions as semver and semver forbids leading zeros.
   time, when four calls per slot already wait, or when open streams hold every slot. A cancelled call
   keeps its slot until its work on the teapot ends.
 
+- **Mesh: a remote step that becomes a guard after boot guards the teacup too** (#147), when its teapot is
+  redeployed or a new pool member brings it. It stays a guard until the teacup restarts.
+
 - **Mesh is beta.** It was alpha. It stays `@experimental` and behind `experimental: true`, outside
   the API freeze, and teacup and teapot must still run the same core version. Only the wording of the
   boot error for a missing `experimental: true` changes.
 
 ### Fixed
+
+- **Mesh: a request that JSON cannot carry answers `500` at once.** A `BigInt` or a cycle placed in the
+  request's body by a local step was never sent, and the call waited for `timeoutMs` to answer `504`.
 
 - **Multipart: a boundary with characters RFC 2046 does not allow answers `400`.** A
   `multipart/form-data` boundary such as `a@b`, or one over 70 characters, was parsed as if it were
