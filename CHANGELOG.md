@@ -8,6 +8,26 @@ npm treats versions as semver and semver forbids leading zeros.
 
 ## [Unreleased]
 
+### Breaking
+
+- **Steps that do not need each other run at the same time** (#147). A step starts as soon as the steps
+  in its `needs` are done, on HTTP, WebSocket and mesh. Before, they ran one by one in the order of
+  `steps: [...]`, so a step listed after `auth` did not start if `auth` threw, even without needing it.
+  Mark such a step `guard: true`, or declare the dependency in `needs`. When a step fails, the ones
+  already running are not cancelled and their results are dropped.
+  A step that can run at the same time as another adds only what it `provides` to the context; any
+  other key it returns is dropped, where before it was merged. For the same reason, a step that reads
+  a key it does not list in `needs` may run before that key exists: declare it.
+
+### Added
+
+- **`guard: true` on `@Step` and on a plugin's `scope.add`** (#147). It marks a step that may reject the
+  request. On every route that runs it, guards go first, one at a time, each after what it `needs`, and
+  no other step starts until they pass, wherever they are listed. Until now a plugin step with
+  `provides: []` ran after the module's steps, so a global guard did not protect them. The graph that
+  `explain()` and `/__graph__` show does not change. An exported guard is a guard for the teacup too, and
+  a mesh token served degraded answers its 503 before any other step runs.
+
 ### Changed
 
 - **Mesh is beta.** It was alpha. It stays `@experimental` and behind `experimental: true`, outside

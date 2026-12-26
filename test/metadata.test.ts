@@ -23,7 +23,7 @@ test('provider metadata is readable', () => {
 });
 
 test('step metadata is readable', () => {
-  expect(getStepMeta(Auth)).toEqual({ provides: 'user', needs: ['db', 'req'], optional: false, export: false });
+  expect(getStepMeta(Auth)).toEqual({ provides: 'user', needs: ['db', 'req'], optional: false, export: false, guard: false });
 });
 
 test('routes carry method, path and handler name', () => {

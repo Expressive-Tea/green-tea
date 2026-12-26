@@ -10,7 +10,7 @@ class Database {
   }
 }
 
-@Step({ provides: 'user', needs: ['db', 'req'] })
+@Step({ provides: 'user', needs: ['db', 'req'], guard: true })
 class Authenticate {
   run(ctx: { db: { find: (t: string) => User | null }; req: { headers: Record<string, string> } }) {
     const user = ctx.db.find(ctx.req.headers['x-token']);

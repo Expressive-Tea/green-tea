@@ -10,6 +10,15 @@ export interface PipelineStep {
   name: string;
   origin: string;
   run: (ctx: any) => any;
+  /** A later step does not depend on this one, so it can run while this one is pending. */
+  overlaps?: boolean;
+  /** Positions, in the same list, of the steps that need this one. */
+  dependents?: number[];
+  /**
+   * Set when another step can run at the same time: only these keys of the output are merged. Two such
+   * steps could return the same undeclared key, and the last one to finish would win.
+   */
+  merges?: string[];
 }
 /**
  * A fully materialized HTTP response produced by a transformer.
@@ -50,8 +59,14 @@ export function isStreamResult(result: PipelineResult): result is StreamResult {
   return 'stream' in result;
 }
 
+/** Merges a step's output into the context: all of it, or the declared keys when the step can overlap another. */
+function mergeOutput(context: any, step: PipelineStep, output: any): void {
+  if (step.merges) for (const key of step.merges) context[key] = output[key];
+  else Object.assign(context, output);
+}
+
 /**
- * Run `steps` in order, merging each step's output into the context and emitting
+ * Run `steps` in order, overlapping those that do not need each other, merging each step's output into the context and emitting
  * `request:step:enter`/`leave` on the bus. The single place steps are executed — every
  * transport (HTTP, ws, mesh) goes through here so observability is uniform by construction.
  */
@@ -76,7 +91,8 @@ export async function runSteps(
   const timing = watchingLeave || watchingError;
   let mark = timing ? performance.now() : 0;
 
-  for (const step of steps) {
+  for (let index = 0; index < steps.length; index++) {
+    const step = steps[index];
     if (watchingEnter) bus.emit('request:step:enter', { name: step.name, scope: step.origin, ...correlation });
 
     try {
@@ -84,8 +100,14 @@ export async function runSteps(
       // directly, and awaiting it anyway queued a microtask per step for nothing: in isolation that
       // was about a fifth of what running three steps cost.
       let output = step.run(context);
-      if (typeof output?.then === 'function') output = await output;
-      Object.assign(context, output);
+
+      if (typeof output?.then === 'function') {
+        // Not awaited, so a failure in the tree is not reported a second time by the catch below.
+        if (step.overlaps) return new StepTree(steps, index, context, bus, correlation).run(output, mark);
+        output = await output;
+      }
+
+      mergeOutput(context, step, output);
     } catch (error) {
       // Emitted here, where the step that failed is still known. The outer catch in runPipeline
       // only sees "something in the pipeline threw" and used to report `name: 'pipeline'`, which
@@ -112,6 +134,101 @@ export async function runSteps(
   }
 
   return context;
+}
+
+/**
+ * Runs the rest of a route's steps once the one at `first` has returned a promise: each step starts
+ * as soon as the steps it needs are done, so steps that do not need each other overlap.
+ *
+ * The first failure answers the request and no further step starts. Steps already running are not
+ * stopped; their events still fire, and their late output or rejection is dropped.
+ */
+class StepTree {
+  /** Settles with the context once every step is done, or with the first failure. */
+  readonly result: Promise<any>;
+  /** How many steps each one still waits for; -1 once started. Steps before `first` are done. */
+  private readonly waits: number[];
+  private left: number;
+  private failed = false;
+  private resolve!: (context: any) => void;
+  private reject!: (error: unknown) => void;
+
+  constructor(
+    private readonly steps: PipelineStep[],
+    private readonly first: number,
+    private readonly context: any,
+    private readonly bus: Bus,
+    private readonly correlation: Correlation,
+  ) {
+    this.left = steps.length - first;
+    this.waits = new Array(steps.length).fill(0);
+    for (let i = first; i < steps.length; i++) for (const next of steps[i].dependents ?? []) this.waits[next]++;
+
+    this.result = new Promise((resolve, reject) => {
+      this.resolve = resolve;
+      this.reject = reject;
+    });
+  }
+
+  /** Takes over with the first step already `running` since `start`. */
+  run(running: PromiseLike<unknown>, start: number): Promise<any> {
+    this.waits[this.first] = -1;
+    this.track(this.steps[this.first], start, running);
+    for (let i = this.first + 1; i < this.steps.length; i++) if (this.waits[i] === 0) this.launch(i);
+    return this.result;
+  }
+
+  private launch(index: number): void {
+    if (this.failed) return;
+    const { bus, correlation } = this;
+    const step = this.steps[index];
+    this.waits[index] = -1;
+    if (bus.hasListeners('request:step:enter'))
+      bus.emit('request:step:enter', { name: step.name, scope: step.origin, ...correlation });
+    const start =
+      bus.hasListeners('request:step:leave') || bus.hasListeners('request:step:error') ? performance.now() : 0;
+    let output: any;
+
+    try {
+      output = step.run(this.context);
+    } catch (error) {
+      return this.fail(step, start, error);
+    }
+
+    if (typeof output?.then === 'function') this.track(step, start, output);
+    else this.done(step, start, output);
+  }
+
+  private track(step: PipelineStep, start: number, output: PromiseLike<unknown>): void {
+    Promise.resolve(output).then(
+      (value) => this.done(step, start, value),
+      (error) => this.fail(step, start, error),
+    );
+  }
+
+  private done(step: PipelineStep, start: number, output: unknown): void {
+    try {
+      if (!this.failed) mergeOutput(this.context, step, output);
+    } catch (error) {
+      return this.fail(step, start, error);
+    }
+
+    if (this.bus.hasListeners('request:step:leave')) this.bus.emit('request:step:leave', this.timed(step, start));
+    if (this.failed) return;
+    if (--this.left === 0) return this.resolve(this.context);
+    for (const next of step.dependents ?? []) if (--this.waits[next] === 0) this.launch(next);
+  }
+
+  private fail(step: PipelineStep, start: number, error: unknown): void {
+    this.failed = true;
+    if (this.bus.hasListeners('request:step:error'))
+      this.bus.emit('request:step:error', { ...this.timed(step, start), error });
+    this.reject(error);
+  }
+
+  private timed(step: PipelineStep, start: number) {
+    return { name: step.name, scope: step.origin, durationMs: performance.now() - start, ...this.correlation };
+  }
 }
 
 /**

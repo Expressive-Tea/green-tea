@@ -76,7 +76,9 @@ describe('mesh status page (#109)', () => {
       },
     });
     try {
-      await teacup.fetch(new Request('http://x/api/local/who'));
+      // Its `billing` token is degraded, so it answers 503 before asking `core` for anything.
+      expect((await teacup.fetch(new Request('http://x/api/local/who'))).status).toBe(503);
+      await teacup.fetch(new Request('http://x/api/svc/ping'));
       await b.stop();
       await new Promise((r) => setTimeout(r, 100));
       const s = await json(teacup, '/__mesh__/status');

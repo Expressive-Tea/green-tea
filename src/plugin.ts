@@ -8,6 +8,8 @@ export interface ScopeNode {
   needs: string[];
   provides: string[];
   run: (ctx: any) => any;
+  /** Steps only: it may reject the request, so it runs before the steps it does not need. */
+  guard?: boolean;
 }
 
 /** The narrow surface a plugin uses to register nodes into the host graph. */

@@ -33,6 +33,7 @@ export interface StepMeta {
   needs: string[];
   optional: boolean;
   export: boolean;
+  guard: boolean;
 }
 /** HTTP verbs supported by the route decorators. */
 export type HttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS';
@@ -83,12 +84,19 @@ export function Provider(opts: { provides: string; needs?: string[]; optional?: 
   };
 }
 
-/** Marks a class as a step: a per-request unit that runs in dependency order and contributes to the context. */
+/**
+ * Marks a class as a step: a per-request unit that contributes to the context. A step starts as soon
+ * as the steps in its `needs` are done, so steps that do not need each other run at the same time.
+ *
+ * `guard: true` marks a step that may reject the request (auth, rate limit). On every route that
+ * runs it, guards go first, one at a time: no other step starts until they pass, except what they need.
+ */
 export function Step(opts: {
   provides: string;
   needs?: string[];
   optional?: boolean;
   export?: boolean;
+  guard?: boolean;
 }): ClassDecorator {
   return (target) => {
     const meta: StepMeta = {
@@ -96,6 +104,7 @@ export function Step(opts: {
       needs: opts.needs ?? [],
       optional: opts.optional ?? false,
       export: opts.export ?? false,
+      guard: opts.guard ?? false,
     };
     Reflect.defineMetadata(K.step, meta, target);
   };

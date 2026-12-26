@@ -40,6 +40,8 @@ export interface GraphNode {
   needs: string[];
   provides: string[];
   origin: string;
+  /** May reject the request, so it runs before every step it does not need (see {@link guardsFirst}). */
+  guard?: boolean;
 }
 
 /**
@@ -150,6 +152,23 @@ export function topoLevels(ordered: GraphNode[]): GraphNode[][] {
   }
 
   return levels;
+}
+
+/**
+ * The order a request runs topo-sorted steps in: every guard first, each right after the steps it
+ * needs, then the rest. The graph is untouched; only the order between unrelated steps changes.
+ * @returns The run order, and how many steps at its head are the guards and what they need.
+ */
+export function guardsFirst(ordered: GraphNode[]): { order: GraphNode[]; guarded: number } {
+  const head = new Set<GraphNode>();
+
+  for (const guard of ordered) {
+    if (!guard.guard) continue;
+    for (const node of subgraphFor(guard.needs, ordered)) head.add(node);
+    head.add(guard);
+  }
+
+  return { order: [...head, ...ordered.filter((node) => !head.has(node))], guarded: head.size };
 }
 
 /** Filters `ordered` down to the transitive closure of producers reachable from `needs`. */

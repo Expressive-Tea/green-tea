@@ -489,7 +489,11 @@ function settleManifest(frame: Extract<Frame, { type: 'manifest' }>, hs: Handsha
   // `mesh:connect` is emitted by the caller, not here: a reconnect whose manifest no longer backs
   // the graph is refused after this point, and announcing a connection we are about to hang up on
   // would tell an operator the opposite of what happened.
-  hs.resolve({ socket: hs.socket, manifest: { steps: frame.steps, routes: frame.routes }, heartbeat });
+  hs.resolve({
+    socket: hs.socket,
+    manifest: { steps: frame.steps, routes: frame.routes, guards: frame.guards },
+    heartbeat,
+  });
 }
 
 /** Consume the session's inbound frames until it closes, settling the handshake then each RPC. */

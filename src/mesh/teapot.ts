@@ -80,8 +80,8 @@ export function controlFrameLimit(maxBodyBytes = DEFAULT_MAX_BODY_BYTES): number
  * @experimental Part of the mesh, which needs `createApp({ experimental: true })`: outside the
  * API freeze, so it may change in any release.
  */
-export function buildManifest(args: { steps: string[]; routes: RouteEntry[] }): Manifest {
-  return { steps: [...args.steps], routes: args.routes };
+export function buildManifest(args: { steps: string[]; routes: RouteEntry[]; guards?: string[] }): Manifest {
+  return { steps: [...args.steps], routes: args.routes, ...(args.guards?.length && { guards: [...args.guards] }) };
 }
 
 /** One accepted secret and the teacup it identifies; no id under a shared `secret`. */
@@ -258,6 +258,7 @@ function handleHandshake(
       v: MESH_PROTOCOL_VERSION,
       steps: deps.manifest.steps,
       routes: deps.manifest.routes,
+      guards: deps.manifest.guards,
     }),
   );
   deps.bus?.emit('mesh:connect', { name: 'teapot', scope: match.id });

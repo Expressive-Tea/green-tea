@@ -62,14 +62,16 @@ function exportsOf(manifest: Manifest): Exports {
 function merged(members: readonly AppLink[]): Manifest {
   const steps = new Set<string>();
   const routes = new Map<string, Manifest['routes'][number]>();
+  const guards = new Set<string>(); // a guard for one member is a guard for the pool
 
   for (const { manifest } of members) {
     for (const step of manifest.steps) steps.add(step);
+    for (const guard of manifest.guards ?? []) guards.add(guard);
     for (const route of manifest.routes)
       if (!routes.has(`${route.method} ${route.pattern}`)) routes.set(`${route.method} ${route.pattern}`, route);
   }
 
-  return { steps: [...steps], routes: [...routes.values()] };
+  return { steps: [...steps], routes: [...routes.values()], guards: [...guards] };
 }
 
 const idempotent = (ctx: RequestEnvelope): boolean => ctx.method === 'GET' || ctx.method === 'HEAD';

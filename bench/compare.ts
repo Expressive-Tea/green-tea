@@ -47,6 +47,10 @@ const CASES: Case[] = [
   { name: 'param', path: '/users/42' },
   { name: 'pipeline (3 steps)', path: '/pipeline' },
   { name: 'steps5', path: '/steps/5' },
+  // Three steps that do not need each other: run one by one before #147, at the same time after it.
+  { name: 'fan-out sync', path: '/fan/sync' },
+  { name: 'fan-out async, no IO', path: '/fan/async' },
+  { name: 'fan-out 3 x 5 ms', path: '/fan/io' },
   { name: 'validate (POST)', path: '/validate', method: 'POST', body: { email: 'bench@example.com' } },
   { name: 'hello + security', path: '/hello', env: { GT_SECURE: '1' } },
   // The CORS predicate is only reached when a request carries an `Origin`, so a case that forgets

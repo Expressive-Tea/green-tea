@@ -83,6 +83,8 @@ export interface RouteEntry {
 export interface Manifest {
   steps: string[];
   routes: RouteEntry[];
+  /** The exported steps that are guards. Omitted when there are none. */
+  guards?: string[];
 }
 
 /**
@@ -97,7 +99,7 @@ export interface Manifest {
  */
 export type Frame =
   | { type: 'hello'; v: number; secret: string }
-  | { type: 'manifest'; v: number; steps: string[]; routes: RouteEntry[] }
+  | { type: 'manifest'; v: number; steps: string[]; routes: RouteEntry[]; guards?: string[] }
   | { type: 'rpc-req'; id: string; kind: 'scope' | 'route'; name: string; ctx: RequestEnvelope }
   | { type: 'rpc-res'; id: string; ok: true; result: unknown }
   | { type: 'rpc-res'; id: string; ok: true; stream: true }
@@ -155,6 +157,8 @@ const SHAPE: Record<Frame['type'], ShapeCheck> = {
     // Array.isArray above already guarantees this, but TS does not carry that narrowing through a
     // `never`-typed callback parameter — the cast is safe, not a bypass.
     if (!(frame.steps as unknown[]).every(isString)) bad('every step must be a string');
+    if (frame.guards !== undefined && !(Array.isArray(frame.guards) && frame.guards.every(isString)))
+      bad('guards must be an array of strings');
     // Checked for the same reason steps are: past `decode` a route entry goes straight to
     // `compilePattern`, where a non-string `pattern` dies as a boot `TypeError` about a peer's
     // frame — a failure that reads like a green-tea bug rather than a malformed manifest.
