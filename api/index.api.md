@@ -115,6 +115,7 @@ export const body: ArgDecorator;
 export function buildManifest(args: {
     steps: string[];
     routes: RouteEntry[];
+    guards?: string[];
 }): Manifest;
 
 // @public
@@ -370,6 +371,8 @@ export type Frame = {
     v: number;
     steps: string[];
     routes: RouteEntry[];
+    guards?: string[];
+    maxInflight?: number;
 } | {
     type: 'rpc-req';
     id: string;
@@ -577,6 +580,7 @@ export function logRequests(bus: BusLike, logger: Logger): () => void;
 
 // @public
 export interface Manifest {
+    guards?: string[];
     // (undocumented)
     routes: RouteEntry[];
     // (undocumented)
@@ -782,6 +786,7 @@ export interface RemoteRoute extends RouteEntry {
 
 // @public
 export interface RemoteScopeNode {
+    guard?: boolean;
     // (undocumented)
     name: string;
     // (undocumented)
@@ -876,6 +881,7 @@ export interface ScopeApi {
 
 // @public
 export interface ScopeNode {
+    guard?: boolean;
     // (undocumented)
     kind: 'step' | 'provider';
     // (undocumented)
@@ -976,6 +982,7 @@ export function Step(opts: {
     needs?: string[];
     optional?: boolean;
     export?: boolean;
+    guard?: boolean;
 }): ClassDecorator;
 
 // @public
