@@ -92,7 +92,7 @@ export interface AppOptions {
 export type ArgDecorator = (arg?: string | string[] | StandardSchemaV1, schema?: StandardSchemaV1) => ParameterDecorator;
 
 // @public (undocumented)
-export type ArgSource = 'ctx' | 'needs' | 'params' | 'query' | 'body' | 'headers' | 'cookies' | 'inbound' | 'abort';
+export type ArgSource = 'ctx' | 'needs' | 'params' | 'query' | 'body' | 'headers' | 'cookies' | 'rawBody' | 'inbound' | 'abort';
 
 // @public
 export interface ArgSpec {
@@ -764,6 +764,9 @@ export type Query = Record<string, string>;
 
 // @public
 export const query: ArgDecorator;
+
+// @public
+export function rawBody(): ParameterDecorator;
 
 // @public
 export interface ReconnectOptions {

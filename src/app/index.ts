@@ -1036,7 +1036,7 @@ function provideBuiltins(registry: Registry, logger: Logger, bus: Bus): void {
 const DEEP_GRAPH_WARN = 20;
 
 /** Tokens every request seeds; a need on one is never missing. */
-const REQUEST_SEEDS = ['req', 'params', 'query', 'body', 'headers', 'cookies', 'inbound', 'abort'];
+const REQUEST_SEEDS = ['req', 'params', 'query', 'body', 'headers', 'cookies', 'rawBody', 'inbound', 'abort'];
 
 /**
  * Topo-sorts the graph, slices each route's provider/step closure into its plan, and validates every need.
@@ -2307,8 +2307,9 @@ function createRouteTable(buildLocal: () => RouteDef[]): {
 
 /**
  * The context every HTTP pipeline starts from: what the providers gave, then the request's own keys.
- * `ctx.ip` reads and writes through to `ctx.req.ip`, which resolves on first read. A class so the
- * accessor sits on the prototype: a literal with an accessor is a slow object, and every step and
+ * `ctx.ip` reads and writes through to `ctx.req.ip`, which resolves on first read. `ctx.abort` and
+ * `ctx.rawBody` read through too, and a token an app gave either name replaces it. A class so the
+ * accessors sit on the prototype: a literal with an accessor is a slow object, and every step and
  * handler read of every key paid for it.
  */
 class HttpSeed {
@@ -2337,6 +2338,27 @@ class HttpSeed {
   set ip(value: string) {
     this.req.ip = value;
   }
+
+  get abort(): unknown {
+    return this.req.abort;
+  }
+
+  set abort(value: unknown) {
+    own(this, 'abort', value);
+  }
+
+  get rawBody(): unknown {
+    return this.req.rawBody;
+  }
+
+  set rawBody(value: unknown) {
+    own(this, 'rawBody', value);
+  }
+}
+
+/** Shadows a prototype accessor with a plain property, as an assignment would without the accessor. */
+function own(target: object, key: string, value: unknown): void {
+  Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
 }
 
 /** Compiles every non-ws route plan into an HTTP route that seeds and runs the pipeline. */

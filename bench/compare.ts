@@ -54,6 +54,9 @@ const CASES: Case[] = [
   // A step marked `guard: true` before two independent ones. A revision without guards ignores the flag.
   { name: 'guard + 2 steps', path: '/guarded' },
   { name: 'validate (POST)', path: '/validate', method: 'POST', body: { email: 'bench@example.com' } },
+  // What reading `ctx.rawBody` and `ctx.abort` costs; the cases above are the routes that do not.
+  { name: 'reads rawBody (POST)', path: '/raw', method: 'POST', body: { email: 'bench@example.com' } },
+  { name: 'reads abort', path: '/abort' },
   { name: 'hello + security', path: '/hello', env: { GT_SECURE: '1' } },
   // The CORS predicate is only reached when a request carries an `Origin`, so a case that forgets
   // the header measures the path around it rather than the path through it.

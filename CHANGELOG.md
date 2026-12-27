@@ -8,6 +8,21 @@ npm treats versions as semver and semver forbids leading zeros.
 
 ## [Unreleased]
 
+### Added
+
+- **`@rawBody()` and `ctx.rawBody`**: the request body as the bytes that arrived (`Uint8Array`), next to
+  the parsed one. A webhook signature covers those bytes, and `JSON.stringify(body)` does not give them
+  back, so until now a route could not verify one. It is `undefined` without a body, on WebSockets, and
+  in a step or route called over the mesh, which carries the parsed body only. `rawBody` is now a request
+  token; an app that already provides one with that name keeps its own value.
+
+### Fixed
+
+- **`@abort()` and `ctx.abort` work on HTTP routes.** They were `undefined` everywhere but on WebSockets
+  and exported mesh code, so `@abort() signal` on an `@Sse` or `@Stream` route threw on first use. The
+  signal fires when the client leaves before the response is complete, and not when a response ends
+  normally. Through `app.fetch`, a buffered route depends on the runtime's own `Request.signal`.
+
 ## [26.11.0-rc.4] - 2026-12-26
 
 ### Breaking

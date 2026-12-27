@@ -78,7 +78,7 @@ export { flow, Flow } from './flow';
 export type { StepFn, CompiledFlow } from './flow';
 
 // Parameter decorators
-export { needs, ctx, param, query, body, headers, header, cookies, cookie, inbound, abort } from './params';
+export { needs, ctx, param, query, body, headers, header, cookies, cookie, rawBody, inbound, abort } from './params';
 export type { Query, RequestHeaders, Headers, Context, ArgSpec, ArgSource, ArgDecorator } from './params';
 
 // Cookies
