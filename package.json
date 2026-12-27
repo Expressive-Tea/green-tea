@@ -120,7 +120,7 @@
   },
   "peerDependencies": {
     "busboy": "^1.6.0",
-    "ws": "^8.18.0"
+    "ws": "^8.23.0"
   },
   "peerDependenciesMeta": {
     "busboy": {
@@ -180,6 +180,6 @@
     "typescript-eslint": "^8.74.0",
     "vite": "^6.4.3",
     "vitest": "^4.1.11",
-    "ws": "^8.21.1"
+    "ws": "^8.23.0"
   }
 }
