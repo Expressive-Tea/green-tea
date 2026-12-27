@@ -11,6 +11,12 @@ export interface BodyFailure {
   fail: { status: number; headers: Record<string, string | string[]>; body: string };
 }
 
+/** The parsed body, and the bytes it was parsed from. */
+export interface AcquiredBody {
+  body: unknown;
+  bytes?: Buffer;
+}
+
 /** A value, or a promise of one. Readers that have nothing to await return the value directly. */
 export type MaybePromise<T> = T | Promise<T>;
 
@@ -124,7 +130,7 @@ export function acquireBody(
   matched: MatchedRoute,
   opts: HttpOptions | undefined,
   req: ErrorRequest,
-): MaybePromise<{ body: unknown } | BodyFailure> {
+): MaybePromise<AcquiredBody | BodyFailure> {
   const limit = matched.def.maxBodyBytes ?? opts?.limits?.maxBodyBytes ?? 1_000_000;
   const acquired = read(source, limit);
 
@@ -142,7 +148,7 @@ function parseAcquired(
   matched: MatchedRoute,
   opts: HttpOptions | undefined,
   req: ErrorRequest,
-): MaybePromise<{ body: unknown } | BodyFailure> {
+): MaybePromise<AcquiredBody | BodyFailure> {
   if ('fail' in acquired) return acquired;
 
   // `parseRequestBody(undefined, …)` answers `{ body: undefined }` for every content type, so
@@ -156,9 +162,10 @@ function parseAcquired(
 
   // A field is bounded by the body limit alone. busboy's own 1 MiB default would otherwise cut any
   // larger field that `maxBodyBytes` was raised to admit.
-  return parseRequestBody(acquired.bytes, contentType, duplicates, maxParts, limit).then((parsed) =>
+  const { bytes } = acquired;
+  return parseRequestBody(bytes, contentType, duplicates, maxParts, limit).then((parsed) =>
     'error' in parsed
       ? { fail: renderError(new HttpError(parsed.status ?? 400, parsed.error), req, opts?.onError, opts?.logger) }
-      : { body: parsed.body },
+      : { body: parsed.body, bytes },
   );
 }

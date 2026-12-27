@@ -16,7 +16,8 @@ export type Headers = RequestHeaders;
 /** Per-request bag that accumulates values produced by steps and providers. */
 export type Context = Record<string, unknown>;
 
-export type ArgSource = 'ctx' | 'needs' | 'params' | 'query' | 'body' | 'headers' | 'cookies' | 'inbound' | 'abort';
+export type ArgSource =
+  'ctx' | 'needs' | 'params' | 'query' | 'body' | 'headers' | 'cookies' | 'rawBody' | 'inbound' | 'abort';
 /** Describes how a single handler parameter is sourced and (optionally) validated. */
 export interface ArgSpec {
   index: number;
@@ -101,7 +102,19 @@ export function inbound(): ParameterDecorator {
   return (target, methodKey, index) => record(target, methodKey, { index, source: 'inbound' });
 }
 
-/** Inject the request's abort signal. */
+/**
+ * Inject the request body as the bytes that arrived, before any parsing: what a webhook's signature
+ * covers. `undefined` when there is no body, on WebSockets, and on a route or step called over the mesh,
+ * which carries the parsed body only. A step reads `ctx.rawBody`.
+ */
+export function rawBody(): ParameterDecorator {
+  return (target, methodKey, index) => record(target, methodKey, { index, source: 'rawBody' });
+}
+
+/**
+ * Inject an `AbortSignal` that fires when the client disconnects before the response is complete.
+ * It does not fire when a response ends normally. A step reads `ctx.abort`.
+ */
 export function abort(): ParameterDecorator {
   return (target, methodKey, index) => record(target, methodKey, { index, source: 'abort' });
 }
@@ -157,6 +170,7 @@ function resolveOne(spec: ArgSpec, context: Context): unknown {
   if (spec.source === 'needs') return spec.key === 'cookies' ? cookiesOf(context) : context[spec.key as string];
   if (spec.source === 'inbound') return context.inbound;
   if (spec.source === 'abort') return context.abort;
+  if (spec.source === 'rawBody') return context.rawBody;
   const bag = spec.source === 'cookies' ? cookiesOf(context) : context[spec.source];
   if (typeof bag !== 'object' || bag === null) return bag; // can't pick from a non-object; return as-is
   const values = bag as Record<string, unknown>;

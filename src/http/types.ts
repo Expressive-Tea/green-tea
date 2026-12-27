@@ -83,6 +83,10 @@ export type RouteHandler = (req: {
   params: Record<string, string>;
   query: Record<string, string>;
   body: unknown;
+  /** The body's bytes as they arrived; `undefined` without one. */
+  rawBody?: Uint8Array;
+  /** Fires when the client leaves before the response is complete. Created on first read. */
+  abort?: AbortSignal;
   protocol: 'http' | 'https';
   ip: string;
   /** Correlates every lifecycle event this request emits; see `correlateRequest` in `./core`. */

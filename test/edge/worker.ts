@@ -1,7 +1,7 @@
 // Worker entry for the real workerd (Miniflare) integration test.
 // Mirrors test/deno/ws.test.ts's graph so HTTP + WebSocket behavior is proven
 // identically across runtimes. Run via `npm run test:edge` (see test/edge/run.ts).
-import { createApp, Route, Get, Post, Ws, body, ctx, cookie, Module, Transformer, HttpError } from '../../src/index';
+import { createApp, Route, Get, Post, Ws, abort, body, rawBody, ctx, cookie, Module, Transformer, HttpError } from '../../src/index';
 import { edgeHandler } from '../../src/edge';
 
 @Route('/rt')
@@ -34,6 +34,12 @@ class Rt {
   @Post('/body', { maxBodyBytes: 1000 })
   body(@body() b: unknown) {
     return { length: String(b).length };
+  }
+
+  // The bytes as they arrived, and a live signal on a route that is not a WebSocket.
+  @Post('/raw')
+  raw(@rawBody() bytes: Uint8Array, @abort() signal: AbortSignal) {
+    return { raw: new TextDecoder().decode(bytes), aborted: signal.aborted };
   }
 
   @Ws('/echo')

@@ -35,6 +35,7 @@ export function asReadableStream(
   name = '',
   correlation: Correlation = {},
   preamble = '',
+  onCancel?: () => void,
 ): ReadableStream<Uint8Array> {
   const iterator = source[Symbol.asyncIterator]();
   const te = new TextEncoder();
@@ -94,6 +95,7 @@ export function asReadableStream(
     },
     // Not awaited: `return()` on a generator still waiting in `next()` would hold the cancel open.
     cancel() {
+      onCancel?.();
       close();
       cancelled(undefined);
       releaseIterator(iterator);
@@ -252,6 +254,7 @@ function outcomeToResponse(
       outcome.route,
       correlation,
       onBun ? '\n' : '',
+      outcome.onCancel,
     );
     return new Response(outcome.encoding ? compressWebStream(frames, outcome.encoding) : frames, { headers });
   }

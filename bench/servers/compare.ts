@@ -2,7 +2,7 @@
 // `src/`. Adds the two paths the standard bench server does not exercise and this release changed:
 // secure-by-default headers, and a `cors.origins` predicate.
 import 'reflect-metadata';
-import { createApp, Step, Route, Get, Post, Sse, Module, needs, param, body } from '../../src/index';
+import { createApp, Step, Route, Get, Post, Sse, Module, needs, param, body, ctx } from '../../src/index';
 
 type Ctor = new (...args: any[]) => any;
 
@@ -58,6 +58,9 @@ class Bench {
   }
   // Reads the counter without resetting it — the read itself carries no Origin, so it cannot
   // change what it reports.
+  // Both read values that are only created when asked for. A revision without them answers `undefined`.
+  @Post('/raw') raw(@ctx() c: any) { return { size: c.rawBody?.length ?? 0 }; }
+  @Get('/abort') abort(@ctx() c: any) { return { aborted: c.abort?.aborted ?? false }; }
   @Get('/cors-calls') corsCalls() { return { calls: corsCalls }; }
 }
 

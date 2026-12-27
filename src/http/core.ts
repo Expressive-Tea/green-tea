@@ -5,7 +5,7 @@ import { isStreamResult, type PipelineResult } from '../pipeline';
 import { buildSecurityHeaders, resolveCors, corsPreflightHeaders } from '../security';
 import { resolveRoute, allowedMethods, normalizeRequestPath, parseQuery } from './router';
 import { pickEncoder } from './stream';
-import { acquireBody, type BodyReader } from './body';
+import { acquireBody, type AcquiredBody, type BodyReader } from './body';
 import { bodyEtag, findHeader, isNotModified, notModifiedHeaders, staticEtag } from './conditional';
 import type { StaticHit } from '../views';
 import type { Encoding } from './compression';
@@ -102,6 +102,8 @@ export type NeutralOutcome =
       headers: Record<string, string | string[]>;
       stream: AsyncIterable<unknown>;
       encoder: StreamEncoder;
+      /** The client cancelled the stream. Only the Fetch adapter calls it: on Node the response's own `close` says so. */
+      onCancel: () => void;
       /** The matched route's pattern, for naming the stream lifecycle events. */
       route: string;
       /** Set by `compressOutcome`: the adapter encodes each frame with it and flushes. */
@@ -370,6 +372,23 @@ async function observedDispatch(
 export const MESH_REQUEST_ABORT: unique symbol = Symbol('mesh request abort');
 
 /**
+ * Deno: the first read of `Request.signal` starts a native op, which cost a small route 40% of its
+ * throughput, so it is read only for a handler still running after this long. One timer for all of them.
+ * A client that leaves is noticed that much later at worst.
+ */
+const FOLLOW_AFTER_MS = 50;
+let followers: RouteRequest[] = [];
+
+function followLater(request: RouteRequest): void {
+  if (followers.push(request) > 1) return;
+  setTimeout(() => {
+    const due = followers;
+    followers = [];
+    for (const waiting of due) waiting.follow();
+  }, FOLLOW_AFTER_MS);
+}
+
+/**
  * The request a route handler receives.
  *
  * `ip` is resolved on its first read and kept. Most routes never read it, and on Bun resolving it
@@ -386,12 +405,16 @@ class RouteRequest {
   requestId: string;
   traceId: string | undefined;
   private resolved: string | undefined = undefined;
+  private client: AbortController | undefined = undefined;
+  private handled = false;
+  private gone = false;
 
   constructor(
     private readonly req: NeutralRequest,
     private readonly opts: HttpOptions | undefined,
     public params: Record<string, string>,
     public body: unknown,
+    public rawBody: Uint8Array | undefined,
   ) {
     this.method = req.method;
     this.url = req.url;
@@ -408,6 +431,55 @@ class RouteRequest {
 
   set ip(value: string) {
     this.resolved = value;
+  }
+
+  /**
+   * Lazy, like `ip`: most routes never ask, and a controller and a listener per request are not free.
+   *
+   * On Node the response's `close` covers the whole exchange; it also fires after a response that ended
+   * well, which is not a disconnect. A Fetch `Request` has its own signal, trusted only until the handler
+   * returns, because Deno may abort it when the response completes. From there the stream's `cancel` counts.
+   */
+  get abort(): AbortSignal {
+    if (this.client) return this.client.signal;
+    const client = (this.client = new AbortController());
+    const { response } = this.req;
+
+    if (response) {
+      const closed = () => {
+        if (!response.writableFinished) client.abort();
+      };
+
+      if (response.destroyed) closed();
+      else response.on('close', closed);
+    } else if (this.gone) client.abort();
+    else if (!this.handled) {
+      const source = this.req.source as Request | undefined;
+      if (source && isDenoServerRequest(source)) followLater(this);
+      else this.follow();
+    }
+
+    return client.signal;
+  }
+
+  /** Passes on the abort of the request's own signal, until the handler returns. */
+  follow(): void {
+    const { client } = this;
+    if (!client || this.handled) return;
+    const source = (this.req.source as Request | undefined)?.signal;
+    if (source?.aborted) client.abort(source.reason);
+    else source?.addEventListener('abort', () => this.handled || client.abort(source.reason), { once: true });
+  }
+
+  /** The handler has returned, so the request's own signal no longer says anything about the client. */
+  finish(): void {
+    this.handled = true;
+  }
+
+  /** The client cancelled the stream this request returned. */
+  hangUp(): void {
+    this.gone = true;
+    this.client?.abort();
   }
 
   get [MESH_REQUEST_ABORT](): AbortSignal | ServerResponse | Request | undefined {
@@ -434,10 +506,10 @@ class RouteRequest {
 async function runHandler(
   matched: MatchedRoute,
   req: NeutralRequest,
-  body: unknown,
+  acquired: AcquiredBody,
   opts: HttpOptions | undefined,
-): Promise<PipelineResult> {
-  const request = new RouteRequest(req, opts, matched.params, body);
+): Promise<{ result: PipelineResult; request: RouteRequest }> {
+  const request = new RouteRequest(req, opts, matched.params, acquired.body, acquired.bytes);
   let result: PipelineResult;
 
   try {
@@ -446,8 +518,9 @@ async function runHandler(
     result = renderError(error, req, opts?.onError, opts?.logger);
   }
 
+  request.finish();
   if (isStreamResult(result)) request.seal();
-  return result;
+  return { result, request };
 }
 
 async function dispatch(
@@ -520,7 +593,7 @@ async function dispatch(
   // caller merges `injected` into it exactly as it does for every other outcome.
   if ('fail' in acquired) return { injected, outcome: { kind: 'buffered', ...acquired.fail } };
 
-  const result = await runHandler(matched, req, acquired.body, opts);
+  const { result, request } = await runHandler(matched, req, acquired, opts);
 
   if (isStreamResult(result)) {
     const encoder = pickEncoder(matched.def.transport, String(req.headers.accept ?? ''));
@@ -531,6 +604,7 @@ async function dispatch(
         headers: encoder.headers,
         stream: result.stream,
         encoder,
+        onCancel: () => request.hangUp(),
         route: matched.def.pattern,
       },
     };

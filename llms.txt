@@ -115,13 +115,14 @@ Paths: `/:id`, constrained `/:id(\\d+)`, catch-all `/:path*`. Unmatched path -> 
 | `@body` | parsed JSON / urlencoded / multipart body | `()` `('field')` `(schema)` |
 | `@headers` / `@header` | request headers, lower-case keys; lookup is case-insensitive | `()` `('authorization')` `(['a','b'])` `(schema)` / `('x-trace')` `('x-count', schema)` |
 | `@cookies` / `@cookie` | parsed `Cookie` header; `@cookie` is `undefined` when absent | `()` `('sid')` `(['a','b'])` `(schema)` / `('sid')` `('sid', schema)` |
+| `@rawBody()` | body bytes as they arrived (`Uint8Array`), for signatures; `undefined` without a body, on WebSockets and in code called over the mesh | `()` |
 | `@inbound()` | incoming WebSocket messages (`AsyncIterable`) | `()` |
-| `@abort()` | `AbortSignal` that fires on disconnect | `()` |
+| `@abort()` | `AbortSignal` that fires when the client leaves before the response is complete, on every transport | `()` |
 
 ### Tokens
 
-- A handler may `@needs` any produced token plus the request tokens `req`, `params`, `query`, `body`, `headers`, `cookies`, `inbound`, `abort`.
-- A provider's or step's `needs` may list produced tokens, `req` and `params` only. `needs: ['headers']` (or `query`, `body`, `cookies`, `ip`) fails `createApp` with `missing dependency: headers needed by <step>`. Declare `needs: ['req']` and read `ctx.headers`, `ctx.query`, `ctx.body`, `ctx.params`, `ctx.req`, `ctx.ip`, `ctx.protocol`. A step does not get `ctx.cookies`: use `parseCookies(ctx.headers.cookie)`.
+- A handler may `@needs` any produced token plus the request tokens `req`, `params`, `query`, `body`, `headers`, `cookies`, `rawBody`, `inbound`, `abort`.
+- A provider's or step's `needs` may list produced tokens, `req` and `params` only. `needs: ['headers']` (or `query`, `body`, `cookies`, `ip`) fails `createApp` with `missing dependency: headers needed by <step>`. Declare `needs: ['req']` and read `ctx.headers`, `ctx.query`, `ctx.body`, `ctx.rawBody`, `ctx.abort`, `ctx.params`, `ctx.req`, `ctx.ip`, `ctx.protocol`. A step does not get `ctx.cookies`: use `parseCookies(ctx.headers.cookie)`.
 - Built-in tokens: `logger` (the app `Logger`: `debug/info/warn/error(message, fields?)`), `rooms` (shared `Rooms`: `room<T>(name)` returns a multicast `Channel<T>`), `events` (read-only `{ on(event, listener) }` of the lifecycle bus).
 - Reserved names: `logger`, `rooms`, `events`, `bus`. Providing one fails boot. `@needs('bus')` fails boot; use `@needs('events')` or a plugin.
 

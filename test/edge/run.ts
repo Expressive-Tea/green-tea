@@ -66,6 +66,13 @@ async function main() {
     assert.equal(httpRes.status, 200);
     assert.deepEqual(await httpRes.json(), { ok: true });
 
+    const raw = await mf.dispatchFetch('http://localhost/rt/raw', {
+      method: 'POST',
+      body: '{ "a": 1.0 }',
+      headers: { 'content-type': 'application/json' },
+    });
+    assert.deepEqual(await raw.json(), { raw: '{ "a": 1.0 }', aborted: false });
+
     // CARD-14 (#113): a Set-Cookie array leaves workerd as one line per cookie; other arrays join.
     const cookieRes = await mf.dispatchFetch('http://localhost/rt/cookies');
     await cookieRes.arrayBuffer();
