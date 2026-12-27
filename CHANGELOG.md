@@ -8,6 +8,12 @@ npm treats versions as semver and semver forbids leading zeros.
 
 ## [Unreleased]
 
+### Security
+
+- **The optional `ws` peer is at least 8.23.0** (it was 8.18.0). Earlier versions let one WebSocket client
+  exhaust the server's memory (GHSA-37g9-w4hg-h9qr). It affects Node apps with `@Ws` or `@Stream` routes or
+  the mesh; Deno, Bun and the edge do not use `ws`. Update it with `npm install ws@latest`.
+
 ### Added
 
 - **`@rawBody()` and `ctx.rawBody`**: the request body as the bytes that arrived (`Uint8Array`), next to
