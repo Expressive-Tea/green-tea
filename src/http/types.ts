@@ -83,7 +83,7 @@ export type RouteHandler = (req: {
   params: Record<string, string>;
   query: Record<string, string>;
   body: unknown;
-  /** The body's bytes as they arrived; `undefined` without one. */
+  /** The body's bytes as they arrived; `undefined` without one, or when the route does not keep them. */
   rawBody?: Uint8Array;
   /** Fires when the client leaves before the response is complete. Created on first read. */
   abort?: AbortSignal;
@@ -104,6 +104,8 @@ export interface RouteDef {
   bodyDuplicates?: 'array' | 'last';
   maxBodyBytes?: number; // per-route override of the server's maxBodyBytes
   maxParts?: number; // per-route override of the server's multipart maxParts
+  /** Keep the body's bytes for the whole request. Off, they are let go once parsed: they double its memory. */
+  keepRawBody?: boolean;
 }
 
 /**

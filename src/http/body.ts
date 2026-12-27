@@ -11,7 +11,7 @@ export interface BodyFailure {
   fail: { status: number; headers: Record<string, string | string[]>; body: string };
 }
 
-/** The parsed body, and the bytes it was parsed from. */
+/** The parsed body, and the bytes it was parsed from when the route keeps them. */
 export interface AcquiredBody {
   body: unknown;
   bytes?: Buffer;
@@ -166,6 +166,6 @@ function parseAcquired(
   return parseRequestBody(bytes, contentType, duplicates, maxParts, limit).then((parsed) =>
     'error' in parsed
       ? { fail: renderError(new HttpError(parsed.status ?? 400, parsed.error), req, opts?.onError, opts?.logger) }
-      : { body: parsed.body, bytes },
+      : { body: parsed.body, bytes: matched.def.keepRawBody ? bytes : undefined },
   );
 }

@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import {
   body,
   createApp,
+  ctx,
   Get,
   Module,
   needs,
@@ -22,7 +23,7 @@ const SECRET = 'whsec';
 const sign = (bytes: string | Uint8Array): string => createHmac('sha256', SECRET).update(bytes).digest('hex');
 const text = (bytes: Uint8Array | undefined): string | null => (bytes ? new TextDecoder().decode(bytes) : null);
 
-@Step({ provides: 'signed', needs: ['req'], guard: true })
+@Step({ provides: 'signed', needs: ['rawBody'], guard: true })
 class Signed {
   run(ctx: any) {
     if (!ctx.rawBody || sign(ctx.rawBody) !== ctx.headers['x-signature']) throw new Unauthorized('bad signature');
@@ -37,6 +38,13 @@ class Hooks {
   }
   @Post('/raw') raw(@rawBody() bytes: Uint8Array | undefined, @needs('rawBody') same: Uint8Array | undefined) {
     return { text: text(bytes), bytes: bytes instanceof Uint8Array, same: bytes === same };
+  }
+  @Post('/undeclared') undeclared(@ctx() c: any) {
+    try {
+      return { read: c.rawBody };
+    } catch (error) {
+      return { error: (error as Error).message };
+    }
   }
   @Get('/raw') none(@rawBody() bytes: Uint8Array | undefined) {
     return { text: text(bytes) };
@@ -94,6 +102,13 @@ describe.each(ADAPTERS)('raw body, %s', (_name, send) => {
       const res = await send(app(), '/raw', { method: 'POST', body: payload, headers: { 'content-type': type } });
       expect(await res.json()).toEqual({ text: payload, bytes: true, same: true });
     }
+  });
+
+  it('says how to declare it when a route reads it undeclared, instead of handing back undefined', async () => {
+    const res = await send(app(), '/undeclared', { method: 'POST', body: '{"a": 1}', headers: json });
+    expect(((await res.json()) as { error: string }).error).toMatch(
+      /add 'rawBody' to the step's needs, or use @rawBody\(\)/,
+    );
   });
 
   it('is undefined when there is no body', async () => {

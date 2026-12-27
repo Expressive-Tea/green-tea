@@ -122,7 +122,7 @@ Paths: `/:id`, constrained `/:id(\\d+)`, catch-all `/:path*`. Unmatched path -> 
 ### Tokens
 
 - A handler may `@needs` any produced token plus the request tokens `req`, `params`, `query`, `body`, `headers`, `cookies`, `rawBody`, `inbound`, `abort`.
-- A provider's or step's `needs` may list produced tokens, `req` and `params` only. `needs: ['headers']` (or `query`, `body`, `cookies`, `ip`) fails `createApp` with `missing dependency: headers needed by <step>`. Declare `needs: ['req']` and read `ctx.headers`, `ctx.query`, `ctx.body`, `ctx.rawBody`, `ctx.abort`, `ctx.params`, `ctx.req`, `ctx.ip`, `ctx.protocol`. A step does not get `ctx.cookies`: use `parseCookies(ctx.headers.cookie)`.
+- A provider's or step's `needs` may list produced tokens, `req`, `params` and `rawBody` only. A step that reads `ctx.rawBody` must list `rawBody`; undeclared, the read throws. `needs: ['headers']` (or `query`, `body`, `cookies`, `ip`) fails `createApp` with `missing dependency: headers needed by <step>`. Declare `needs: ['req']` and read `ctx.headers`, `ctx.query`, `ctx.body`, `ctx.abort`, `ctx.params`, `ctx.req`, `ctx.ip`, `ctx.protocol`. A step does not get `ctx.cookies`: use `parseCookies(ctx.headers.cookie)`.
 - Built-in tokens: `logger` (the app `Logger`: `debug/info/warn/error(message, fields?)`), `rooms` (shared `Rooms`: `room<T>(name)` returns a multicast `Channel<T>`), `events` (read-only `{ on(event, listener) }` of the lifecycle bus).
 - Reserved names: `logger`, `rooms`, `events`, `bus`. Providing one fails boot. `@needs('bus')` fails boot; use `@needs('events')` or a plugin.
 

@@ -1049,7 +1049,7 @@ function finalizeGraph(
   missingNote?: string,
 ): { orderedProviders: GraphNode[]; orderedSteps: GraphNode[] } {
   const { providerNodes, stepNodes, routePlans } = registry;
-  const ordered = topoSort([...providerNodes, ...stepNodes], ['req', 'params'], missingNote);
+  const ordered = topoSort([...providerNodes, ...stepNodes], ['req', 'params', 'rawBody'], missingNote);
   const orderedProviders = ordered.filter((node) => providerNodes.includes(node));
   const orderedSteps = ordered.filter((node) => stepNodes.includes(node));
   const alwaysSteps = stepNodes.filter((node) => node.provides.length === 0); // side-effect/observer steps (plugins)
@@ -2348,6 +2348,11 @@ class HttpSeed {
   }
 
   get rawBody(): unknown {
+    // A parsed body without its bytes: this route never declared them, so they were let go.
+    if (this.req.rawBody === undefined && this.req.body !== undefined) {
+      throw new Error("ctx.rawBody was read but not declared: add 'rawBody' to the step's needs, or use @rawBody()");
+    }
+
     return this.req.rawBody;
   }
 
@@ -2359,6 +2364,14 @@ class HttpSeed {
 /** Shadows a prototype accessor with a plain property, as an assignment would without the accessor. */
 function own(target: object, key: string, value: unknown): void {
   Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
+}
+
+/** Whether the handler or a step of this route declares the body's bytes. */
+function wantsRawBody(plan: RoutePlan): boolean {
+  return (
+    plan.args.some((arg) => arg.source === 'rawBody') ||
+    [plan, ...plan.steps].some((node) => node.needs.includes('rawBody'))
+  );
 }
 
 /** Compiles every non-ws route plan into an HTTP route that seeds and runs the pipeline. */
@@ -2374,6 +2387,7 @@ function buildHttpRoutes(routePlans: RoutePlan[], deps: PipelineDeps): RouteDef[
       bodyDuplicates: plan.duplicates,
       maxBodyBytes: plan.maxBodyBytes,
       maxParts: plan.maxParts,
+      keepRawBody: wantsRawBody(plan),
       handler: async (req) => {
         const provided = await providedSeed(plan);
         return runPipeline({
