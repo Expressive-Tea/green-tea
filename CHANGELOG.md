@@ -13,8 +13,10 @@ npm treats versions as semver and semver forbids leading zeros.
 - **`@rawBody()` and `ctx.rawBody`**: the request body as the bytes that arrived (`Uint8Array`), next to
   the parsed one. A webhook signature covers those bytes, and `JSON.stringify(body)` does not give them
   back, so until now a route could not verify one. It is `undefined` without a body, on WebSockets, and
-  in a step or route called over the mesh, which carries the parsed body only. `rawBody` is now a request
-  token; an app that already provides one with that name keeps its own value.
+  in a step or route called over the mesh, which carries the parsed body only. A step lists `rawBody` in
+  its `needs`. The bytes are kept only on routes that declare them, since keeping them doubles what a body
+  holds in memory, and reading `ctx.rawBody` undeclared throws an error that says so. `rawBody` is now a
+  request token; an app that already provides one with that name keeps its own value.
 
 ### Fixed
 

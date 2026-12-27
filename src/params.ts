@@ -105,7 +105,8 @@ export function inbound(): ParameterDecorator {
 /**
  * Inject the request body as the bytes that arrived, before any parsing: what a webhook's signature
  * covers. `undefined` when there is no body, on WebSockets, and on a route or step called over the mesh,
- * which carries the parsed body only. A step reads `ctx.rawBody`.
+ * which carries the parsed body only. A step lists `rawBody` in its `needs` and reads `ctx.rawBody`: the
+ * bytes are kept only on routes that declare them, and reading them undeclared throws.
  */
 export function rawBody(): ParameterDecorator {
   return (target, methodKey, index) => record(target, methodKey, { index, source: 'rawBody' });
